@@ -1,0 +1,166 @@
+import Foundation
+
+struct BridgeProject: Decodable, Hashable, Identifiable {
+    let id: String
+    let name: String
+}
+
+struct BridgeChat: Decodable, Hashable, Identifiable {
+    let id: String
+    let title: String
+}
+
+struct BridgeConversation: Decodable {
+    let id: String
+    let title: String
+    var messages: [BridgeMessage]
+    let runs: [BridgeRun]
+
+    static func sample() throws -> Self {
+        guard let url = Bundle.main.url(forResource: "BridgeFixture", withExtension: "json") else {
+            throw BridgeError.invalidResponse
+        }
+        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    }
+}
+
+struct BridgeMessage: Decodable, Identifiable {
+    enum Role: String, Decodable { case user, assistant }
+
+    let id: String
+    let revisionId: String
+    let role: Role
+    let source: String
+
+    static func sample(role: Role, source: String) -> Self {
+        let id = UUID().uuidString
+        return Self(id: id, revisionId: id, role: role, source: source)
+    }
+}
+
+struct BridgeRun: Decodable {
+    enum Status: String, Decodable {
+        case queued, running, complete, interrupted, failed
+
+        var isFinished: Bool {
+            switch self {
+            case .queued, .running: false
+            case .complete, .interrupted, .failed: true
+            }
+        }
+    }
+
+    let id: String
+    let requestId: String
+    let status: Status
+    let error: String?
+}
+
+struct BridgePrompt: Encodable {
+    let requestId = UUID().uuidString.lowercased()
+    let source: String
+}
+
+enum BridgeError: LocalizedError {
+    case invalidOrigin
+    case invalidToken
+    case invalidResponse
+    case rejected(Int, String?)
+    case disconnected
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidOrigin: "Enter an HTTPS origin, such as https://resos.example.net."
+        case .invalidToken: "Enter the device token issued by ResOS."
+        case .invalidResponse: "ResOS returned an unexpected bridge response."
+        case .rejected(let code, let message): message ?? "ResOS returned HTTP \(code)."
+        case .disconnected: "Stopped waiting for this run. Refresh its status to continue."
+        }
+    }
+}
+
+struct ResOSBridge {
+    private let origin: URL
+    private let token: String
+    private let session: URLSession
+
+    init(origin: String, token: String) throws {
+        let input = origin.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: input),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty,
+              components.path.isEmpty || components.path == "/",
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil,
+              let url = components.url else {
+            throw BridgeError.invalidOrigin
+        }
+
+        let credential = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !credential.isEmpty, credential.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw BridgeError.invalidToken
+        }
+        self.origin = url
+        self.token = credential
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 15
+        session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+    }
+
+    func projects() async throws -> [BridgeProject] {
+        try await load(["v1", "projects"])
+    }
+
+    func chats(project: String) async throws -> [BridgeChat] {
+        try await load(["v1", "projects", project, "conversations"])
+    }
+
+    func conversation(project: String, chat: String) async throws -> BridgeConversation {
+        try await load(["v1", "projects", project, "conversations", chat])
+    }
+
+    func send(_ prompt: BridgePrompt, project: String, chat: String) async throws -> BridgeRun {
+        let body = try JSONEncoder().encode(prompt)
+        return try await load(["v1", "projects", project, "conversations", chat, "runs"], body: body)
+    }
+
+    private func load<Value: Decodable>(_ path: [String], body: Data? = nil) async throws -> Value {
+        guard path.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy(Self.isPathByte) }) else {
+            throw BridgeError.invalidResponse
+        }
+        let url = path.reduce(origin) { $0.appendingPathComponent($1) }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw BridgeError.invalidResponse }
+        let decoder = JSONDecoder()
+        guard (200..<300).contains(http.statusCode) else {
+            let detail = try? decoder.decode(ErrorBody.self, from: data)
+            throw BridgeError.rejected(http.statusCode, detail?.error)
+        }
+        return try decoder.decode(Value.self, from: data)
+    }
+
+    private static func isPathByte(_ byte: UInt8) -> Bool {
+        (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
+            || byte == 45 || byte == 95
+    }
+
+    private struct ErrorBody: Decodable { let error: String }
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+}

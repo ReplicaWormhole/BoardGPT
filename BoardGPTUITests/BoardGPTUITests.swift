@@ -23,12 +23,21 @@ final class BoardGPTUITests: XCTestCase {
     }
 
     @MainActor
-    func testExample() throws {
-        // UI tests must launch the application that they test.
+    func testSampleConversationOpensWithoutAHost() throws {
         let app = XCUIApplication()
         app.launch()
 
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
+        app.buttons["Open sample conversation"].tap()
+
+        XCTAssertTrue(app.navigationBars["Least squares"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["How do we derive the normal equations?"].exists)
+
+        let composer = app.descendants(matching: .any)["chat-composer"].firstMatch
+        XCTAssertTrue(composer.exists)
+        composer.tap()
+        composer.typeText("Why are the terms equal?")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Why are the terms equal?"].exists)
     }
 
     @MainActor
