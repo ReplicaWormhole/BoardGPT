@@ -23,6 +23,7 @@ struct ChatTimeline: UIViewRepresentable {
     let undoInkRequest: UUID
     let onInkUndoAvailability: (Bool) -> Void
     let onInkError: (String) -> Void
+    let onPencilTap: () -> Void
     let onDiscussion: (String) -> Void
     let onSelection: (BridgeSelection?) -> Void
     let clearSelectionRequest: UUID
@@ -59,7 +60,8 @@ struct ChatTimeline: UIViewRepresentable {
     func updateUIView(_ page: ChatPage, context: Context) {
         page.onUndoAvailability = onInkUndoAvailability
         page.onInkError = onInkError
-        page.configureDrawing(enabled: inkEnabled, style: inkStyle, fingerInk: fingerInk, undoRequest: undoInkRequest)
+        page.configureDrawing(enabled: inkEnabled, style: inkStyle, fingerInk: fingerInk, undoRequest: undoInkRequest,
+                              onPencilTap: onPencilTap)
         context.coordinator.onDiscussion = onDiscussion
         context.coordinator.onSelection = onSelection
         context.coordinator.onSource = onSource
@@ -164,7 +166,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
     var onUndoAvailability: ((Bool) -> Void)?
     var onInkError: ((String) -> Void)?
 
-    private let canvas = ChatInkCanvas()
+    private let canvas = PencilInkCanvas()
     private let inkStore: ConversationInkStore
     private var drawing = PKDrawing()
     private var drawingTransform: CGAffineTransform?
@@ -240,8 +242,9 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         followTimeline()
     }
 
-    func configureDrawing(enabled: Bool, style: ChatInkStyle, fingerInk: Bool, undoRequest: UUID) {
+    func configureDrawing(enabled: Bool, style: ChatInkStyle, fingerInk: Bool, undoRequest: UUID, onPencilTap: @escaping () -> Void) {
         canvas.isUserInteractionEnabled = enabled && drawingLoaded
+        canvas.onPencilTap = canvas.isUserInteractionEnabled ? onPencilTap : nil
         canvas.isAccessibilityElement = canvas.isUserInteractionEnabled
         canvas.accessibilityElementsHidden = !canvas.isUserInteractionEnabled
         if canvas.isUserInteractionEnabled {
@@ -316,10 +319,4 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
             onUndoAvailability?(canvas.undoManager?.canUndo == true)
         }
     }
-}
-
-private final class ChatInkCanvas: PKCanvasView {
-    private let inkUndoManager = UndoManager()
-
-    override var undoManager: UndoManager? { inkUndoManager }
 }

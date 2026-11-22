@@ -9,10 +9,19 @@ BoardGPT is an iPad chat app for working through AI answers by hand. A conversat
 1. **Read and reply.** Open a project and choose a chat. The main conversation is a chronological timeline. Send text, an image, or both from the composer.
 2. **Start a discussion from a selection.** Select any passage in a message. The action bar offers **Start discussion**. Selecting a saved passage again offers **Open discussion**, including when the new selection covers only part of the saved quote. The new chat opens with the source passage quoted at the top and an empty composer. Selecting a passage inside a side discussion works the same way. Submitting a message sends the first request.
 3. **Return to the passage.** A saved discussion leaves a clickable highlight on its source. Tapping it reopens the discussion. **Back to parent** restores the source passage and the parent's draft and reading position. Each discussion has its own timeline, draft, and ink.
-4. **Write on the conversation.** The live timeline is the base layer. A transparent ink canvas spans the whole scrollable page, including the text, margins, and space between replies. Draw mode routes Pencil to the pen or eraser and lets a finger scroll the same page. Ink stays visible in reading mode, where users can select text and open discussions. The toolbar offers pen, pencil, highlighter, and eraser, with round, pressure-sensitive, and fountain pen tips. It offers five stroke sizes, color swatches, a custom color picker, and undo. BoardGPT remembers the chosen tools across chats. Each conversation and nested discussion opens its own canvas.
+4. **Write on the conversation.** The live timeline is the base layer. A transparent ink canvas spans the whole scrollable page, including the text, margins, and space between replies. Draw mode routes Pencil to the drawing tool and lets a finger scroll the same page. Ink stays visible in reading mode, where users can select text and open discussions. Chat and PDF markup share controls for pen, pencil, highlighter, crayon, and eraser. Tap a color or one of five stroke widths on the toolbar. **Stroke settings** offers opacity and round, pressure-sensitive, or fountain tips for the pen. BoardGPT remembers the tools and settings across chats and PDFs. Each conversation and nested discussion opens its own canvas.
 5. **Share ink with the AI.** Add an image using the composer's **+**. The first version accepts a screenshot from the iPad's image picker. The composer previews what will be sent and lets you remove it. An attached screenshot remains as sent even if you edit the ink afterward.
+6. **Switch tools with Apple Pencil.** In Draw mode, double-tap a supported Pencil to switch to the eraser. Double-tap again to return to the last pen, pencil, or highlighter. BoardGPT honors the system setting when double-tap is turned off.
+
+## PDFs in a project
+
+Open a PDF from the paired ResOS project's file browser or import one through the project's **PDFs** library. BoardGPT saves a local copy with editable ink files for each page. Use a finger to pan or pinch to zoom while drawing with Apple Pencil. **Export annotated PDF** saves a separate copy with the drawing rendered onto each page. When a project PDF changes on Linux, opening the new bytes creates a fresh copy. Previously marked-up revisions remain in the library.
+
+**Ask about this page** opens the PDF's linked project chat and attaches a snapshot of the displayed page with its ink. Review the attachment in the composer before pressing **Send**. Later questions can attach any page of that PDF to the same chat. The chat's **Open linked PDF** action returns to the editable copy on the iPad. ResOS stores the conversation and sent snapshots. BoardGPT keeps the PDF library, editable ink, and file-to-chat link on the importing iPad.
 
 ## Main chats and discussion layers
+
+Use **Hide sidebar** on iPad to give the current chat the full workspace. **Show sidebar** restores the previous columns while the conversation and its draft stay open.
 
 A project opens to its main chats. Tap a main chat to read it. Use its discussion button or long-press the row to reveal immediate children. Open deeper layers from a child row. A discussion remains a separate conversation with its own draft state, runs, and canvas. Inside a chat, selection creates or reopens a linked discussion, and **View source** jumps back to the anchored passage.
 
@@ -104,14 +113,19 @@ ResOS provides the authenticated discussion operations and persists the original
 
 ### Milestone 3 Reliable daily use
 
-- Create a top-level chat from the iPad. Reopen the app and reconnect with a Keychain-backed device token.
+- Choose an existing folder or create a new one under the Linux directory shared by ResOS, then link it as a project. Create a top-level chat from the iPad and open it from the project sidebar. Browse the linked project, preview UTF-8 files, and create folders and empty files where ResOS allows writes. Reopen the app and reconnect with a Keychain-backed device token.
 - Keep a draft and ink while Linux is unreachable. Reconnect and verify the changes sync once. Edit a source message and verify its old quote and ink still resolve.
 - Disconnect during a run, reconnect, and resume checking that run. Verify one prompt and one run are present after reconnecting.
 
 ### Milestone 4 Coding from a discussion
 
+- Switch the composer from **Ask** to **Edit project** for one message in an approved Linux project. Verify that the agent can create a file there, the next message defaults to **Ask**, and a write run can be stopped from the iPad.
 - Start a coding run from a discussion in a project bound to Linux. Review any requested approval on iPad and inspect the diff or test results in the originating discussion.
 - Verify that the coding run uses the Linux host's ChatGPT-backed Codex session and that the app sends the selected context described in the run record.
+
+### Later SSH terminal access
+
+Explore opening an interactive SSH terminal on the paired Linux host, starting in the selected project's directory. Keep SSH authentication separate from ResOS pairing. Define host verification and session behavior before adding it to the iPad workspace.
 
 ### Cloud phase
 

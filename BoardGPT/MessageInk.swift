@@ -87,7 +87,7 @@ struct InkEditor: View {
                         MessageCanvas(
                             drawing: $drawing,
                             scale: scale,
-                            erasing: erasing,
+                            erasing: $erasing,
                             fingerDrawing: fingerDrawing,
                             darkPaper: document.darkPaper
                         )
@@ -137,14 +137,14 @@ struct InkEditor: View {
 private struct MessageCanvas: UIViewRepresentable {
     @Binding var drawing: PKDrawing
     let scale: CGFloat
-    let erasing: Bool
+    @Binding var erasing: Bool
     let fingerDrawing: Bool
     let darkPaper: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> PKCanvasView {
-        let canvas = PKCanvasView()
+    func makeUIView(context: Context) -> PencilInkCanvas {
+        let canvas = PencilInkCanvas()
         canvas.delegate = context.coordinator
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
@@ -155,9 +155,10 @@ private struct MessageCanvas: UIViewRepresentable {
         return canvas
     }
 
-    func updateUIView(_ canvas: PKCanvasView, context: Context) {
+    func updateUIView(_ canvas: PencilInkCanvas, context: Context) {
         let coordinator = context.coordinator
         coordinator.onDrawing = { drawing = $0 }
+        canvas.onPencilTap = { erasing.toggle() }
         if coordinator.scale != scale {
             coordinator.updating = true
             coordinator.scale = scale
@@ -188,8 +189,36 @@ private struct MessageCanvas: UIViewRepresentable {
     }
 }
 
+final class PencilInkCanvas: PKCanvasView, UIPencilInteractionDelegate {
+    private let inkUndoManager = UndoManager()
+    private let pencilInteraction = UIPencilInteraction()
+    var onPencilTap: (() -> Void)? {
+        didSet {
+            let enabled = onPencilTap != nil
+            if pencilInteraction.isEnabled != enabled { pencilInteraction.isEnabled = enabled }
+        }
+    }
+
+    init() {
+        super.init(frame: .zero)
+        pencilInteraction.delegate = self
+        pencilInteraction.isEnabled = false
+        addInteraction(pencilInteraction)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Use init()") }
+
+    override var undoManager: UndoManager? { inkUndoManager }
+
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        guard UIPencilInteraction.preferredTapAction != .ignore else { return }
+        onPencilTap?()
+    }
+}
+
 enum ChatInkTool: String, CaseIterable {
-    case pen, pencil, highlighter, eraser
+    case pen, pencil, highlighter, crayon, eraser
 
     var title: String { rawValue.capitalized }
 
@@ -198,6 +227,7 @@ enum ChatInkTool: String, CaseIterable {
         case .pen: "pencil.tip"
         case .pencil: "pencil"
         case .highlighter: "highlighter"
+        case .crayon: "paintbrush.pointed"
         case .eraser: "eraser"
         }
     }
@@ -256,6 +286,12 @@ struct ChatInkStyle: Equatable {
     let tip: ChatInkTip
     let size: ChatInkSize
     let color: Int
+    let opacity: Double
+
+    static func clampedOpacity(_ opacity: Double) -> Double {
+        guard opacity.isFinite else { return 1 }
+        return min(1, max(0.1, opacity))
+    }
 
     func makeTool() -> PKTool {
         let inkType: PKInkingTool.InkType
@@ -263,9 +299,11 @@ struct ChatInkStyle: Equatable {
         case .pen: inkType = tip.inkType
         case .pencil: inkType = .pencil
         case .highlighter: inkType = .marker
+        case .crayon: inkType = .crayon
         case .eraser: return PKEraserTool(.vector)
         }
-        return PKInkingTool(inkType, color: Self.uiColor(color), width: size.width(for: inkType))
+        let ink = Self.uiColor(color).withAlphaComponent(Self.clampedOpacity(opacity))
+        return PKInkingTool(inkType, color: ink, width: size.width(for: inkType))
     }
 
     static func uiColor(_ value: Int) -> UIColor {
@@ -293,9 +331,13 @@ struct ChatInkToolbar: View {
     @Binding var tip: ChatInkTip
     @Binding var size: ChatInkSize
     @Binding var color: Int
+    @Binding var opacity: Double
     @Binding var fingerInk: Bool
     let canUndo: Bool
     let onUndo: () -> Void
+    var automaticInkColor: UIColor = .label
+
+    @State private var showingSettings = false
 
     private let palette = [
         ("Automatic ink", ChatInkStyle.automaticColor),
@@ -306,92 +348,186 @@ struct ChatInkToolbar: View {
     ]
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            controls
-            ScrollView(.horizontal) { controls }
-                .scrollIndicators(.hidden)
-        }
-        .frame(maxWidth: .infinity)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
-    }
-
-    private var controls: some View {
-        HStack(spacing: 4) {
-            ForEach(ChatInkTool.allCases, id: \.self) { kind in
-                Button {
-                    tool = kind
-                } label: {
-                    Image(systemName: kind.icon)
-                        .frame(width: 44, height: 44)
-                        .background(tool == kind ? Color.accentColor.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 9))
-                }
-                .accessibilityLabel(kind.title)
-                .accessibilityAddTraits(tool == kind ? .isSelected : [])
+        VStack(spacing: 5) {
+            ViewThatFits(in: .horizontal) {
+                toolRow
+                ScrollView(.horizontal) { toolRow }.scrollIndicators(.hidden)
             }
-
-            Divider().frame(height: 24)
-            Menu {
-                if tool == .pen {
-                    Picker("Tip shape", selection: $tip) {
-                        ForEach(ChatInkTip.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
+            ViewThatFits(in: .horizontal) {
+                strokeRow
+                VStack(spacing: 5) {
+                    colorButtons
+                    widthButtons
                 }
-                Picker("Stroke size", selection: $size) {
-                    ForEach(ChatInkSize.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-            } label: {
-                Image(systemName: "lineweight")
-                    .frame(width: 44, height: 44)
             }
-            .accessibilityLabel("Tip and size")
-            .accessibilityValue(tool == .pen ? "\(tip.title), \(size.title)" : size.title)
-            .disabled(tool == .eraser)
-
-            HStack(spacing: 0) {
-                ForEach(palette, id: \.1) { name, value in
-                    Button {
-                        color = value
-                    } label: {
-                        Circle()
-                            .fill(Color(uiColor: ChatInkStyle.uiColor(value)))
-                            .frame(width: 20, height: 20)
-                            .padding(4)
-                            .overlay { Circle().strokeBorder(color == value ? Color.accentColor : .clear, lineWidth: 2) }
-                            .frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel(name)
-                    .accessibilityAddTraits(color == value ? .isSelected : [])
-                }
-                ColorPicker("Custom ink color", selection: customColor, supportsOpacity: false)
-                    .labelsHidden()
-                    .frame(width: 44, height: 44)
-            }
-            .disabled(tool == .eraser)
-
-            Divider().frame(height: 24)
-            Button("Undo stroke", systemImage: "arrow.uturn.backward", action: onUndo)
-                .labelStyle(.iconOnly)
-                .frame(width: 44, height: 44)
-                .disabled(!canUndo)
-            Button {
-                fingerInk.toggle()
-            } label: {
-                Image(systemName: "hand.draw")
-                    .frame(width: 44, height: 44)
-                    .background(fingerInk ? Color.accentColor.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 9))
-            }
-            .accessibilityLabel("Draw with finger")
-            .accessibilityAddTraits(fingerInk ? .isSelected : [])
-            .accessibilityHint("Use two fingers to scroll while finger drawing is on.")
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var toolRow: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 0) {
+                ForEach(ChatInkTool.allCases, id: \.self) { kind in
+                    Button {
+                        tool = kind
+                    } label: {
+                        Image(systemName: kind.icon)
+                            .font(.system(size: 18, weight: .medium))
+                            .frame(width: 44, height: 44)
+                            .background(tool == kind ? Color.accentColor.opacity(0.22) : .clear, in: Capsule())
+                    }
+                    .accessibilityLabel(kind.title)
+                    .accessibilityAddTraits(tool == kind ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 3)
+            .background(.regularMaterial, in: Capsule())
+
+            HStack(spacing: 0) {
+                Button("Undo stroke", systemImage: "arrow.uturn.backward", action: onUndo)
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .disabled(!canUndo)
+                Button {
+                    fingerInk.toggle()
+                } label: {
+                    Image(systemName: "hand.draw")
+                        .frame(width: 44, height: 44)
+                        .background(fingerInk ? Color.accentColor.opacity(0.22) : .clear, in: Capsule())
+                }
+                .accessibilityLabel("Draw with finger")
+                .accessibilityAddTraits(fingerInk ? .isSelected : [])
+                .accessibilityHint("Use two fingers to scroll while finger drawing is on.")
+            }
+            .padding(.horizontal, 3)
+            .background(.regularMaterial, in: Capsule())
+        }
+    }
+
+    private var strokeRow: some View {
+        HStack(spacing: 6) {
+            colorButtons
+            widthButtons
+        }
+    }
+
+    private var colorButtons: some View {
+        HStack(spacing: 0) {
+            ForEach(palette, id: \.1) { name, value in
+                Button {
+                    color = value
+                } label: {
+                    Circle()
+                        .fill(swatch(for: value))
+                        .overlay { Circle().strokeBorder(.primary.opacity(0.15), lineWidth: 1) }
+                        .frame(width: 20, height: 20)
+                        .padding(4)
+                        .overlay { Circle().strokeBorder(color == value ? Color.accentColor : .clear, lineWidth: 2) }
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(name)
+                .accessibilityAddTraits(color == value ? .isSelected : [])
+            }
+            ColorPicker("Custom ink color", selection: customColor, supportsOpacity: false)
+                .labelsHidden()
+                .frame(width: 44, height: 44)
+        }
+        .padding(.horizontal, 3)
+        .background(.regularMaterial, in: Capsule())
+        .disabled(tool == .eraser)
+    }
+
+    private var widthButtons: some View {
+        HStack(spacing: 0) {
+            ForEach(ChatInkSize.allCases, id: \.self) { width in
+                Button {
+                    size = width
+                } label: {
+                    Capsule()
+                        .fill(swatch(for: color).opacity(strokeOpacity))
+                        .frame(width: 19, height: 2 + CGFloat(width.rawValue) * 2)
+                        .frame(width: 44, height: 44)
+                        .background(size == width ? Color.accentColor.opacity(0.22) : .clear, in: Capsule())
+                }
+                .accessibilityLabel(width.title)
+                .accessibilityIdentifier("ink-width-\(width.rawValue)")
+                .accessibilityAddTraits(size == width ? .isSelected : [])
+            }
+            Button {
+                showingSettings = true
+            } label: {
+                Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Stroke settings")
+            .accessibilityValue("\(tip.title), \(opacityPercent)")
+            .popover(isPresented: $showingSettings) {
+                strokeSettings
+                    .presentationCompactAdaptation(.popover)
+            }
+        }
+        .padding(.horizontal, 3)
+        .background(.regularMaterial, in: Capsule())
+        .disabled(tool == .eraser)
+    }
+
+    private var strokeSettings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Stroke settings").font(.headline)
+                Spacer()
+                Button("Done") { showingSettings = false }
+            }
+            if tool == .pen {
+                ForEach(ChatInkTip.allCases, id: \.self) { choice in
+                    Button {
+                        tip = choice
+                    } label: {
+                        HStack {
+                            Text(choice.title)
+                            Spacer()
+                            if tip == choice { Image(systemName: "checkmark") }
+                        }
+                        .frame(minHeight: 40)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityAddTraits(tip == choice ? .isSelected : [])
+                }
+                Divider()
+            }
+            LabeledContent("Opacity", value: opacityPercent)
+                .monospacedDigit()
+            Slider(value: Binding(get: { strokeOpacity }, set: { opacity = $0 }), in: 0.1...1, step: 0.05) {
+                Text("Opacity")
+            }
+            .accessibilityValue(opacityPercent)
+            Capsule()
+                .fill(swatch(for: color).opacity(strokeOpacity))
+                .frame(height: 2 + CGFloat(size.rawValue) * 2)
+                .frame(height: 18)
+                .accessibilityHidden(true)
+        }
+        .padding(16)
+        .frame(width: 255)
+    }
+
+    private var strokeOpacity: Double {
+        ChatInkStyle.clampedOpacity(opacity)
+    }
+
+    private var opacityPercent: String {
+        strokeOpacity.formatted(.percent.precision(.fractionLength(0)))
+    }
+
+    private func swatch(for value: Int) -> Color {
+        Color(uiColor: value == ChatInkStyle.automaticColor ? automaticInkColor : ChatInkStyle.uiColor(value))
     }
 
     private var customColor: Binding<Color> {
         Binding(
-            get: { Color(uiColor: ChatInkStyle.uiColor(color)) },
+            get: { swatch(for: color) },
             set: { if let value = ChatInkStyle.rgbValue($0) { color = value } }
         )
     }

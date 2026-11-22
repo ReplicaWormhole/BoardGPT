@@ -1,0 +1,457 @@
+import PencilKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct WorkspacePDFsView: View {
+    @Environment(\.dismiss) private var dismiss
+    let host: ResOSBridge
+    let projectID: String
+    let library: PDFMarkupLibrary
+
+    @State private var items: [PDFMarkup] = []
+    @State private var importing = false
+    @State private var selected: PDFMarkup?
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List(items) { item in
+                NavigationLink {
+                    PDFMarkupView(host: host, projectID: projectID, library: library, item: item)
+                } label: {
+                    Label(item.name, systemImage: "doc.richtext")
+                }
+            }
+            .overlay {
+                if items.isEmpty && error == nil {
+                    ContentUnavailableView("No PDFs", systemImage: "doc.richtext",
+                                           description: Text("Import a PDF from Files or open one from the project file browser."))
+                }
+            }
+            .navigationTitle("PDFs")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Import PDF", systemImage: "plus") { importing = true }
+                }
+            }
+            .navigationDestination(item: $selected) { item in
+                PDFMarkupView(host: host, projectID: projectID, library: library, item: item)
+            }
+            .task { reload() }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf]) { result in
+                do {
+                    let item = try library.importPDF(from: result.get())
+                    reload()
+                    selected = item
+                } catch {
+                    self.error = error.localizedDescription
+                }
+            }
+            .alert("Can’t open PDFs", isPresented: Binding(
+                get: { error != nil }, set: { if !$0 { error = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(error ?? "")
+            }
+        }
+    }
+
+    private func reload() {
+        do { items = try library.records() }
+        catch { self.error = error.localizedDescription }
+    }
+}
+
+struct ProjectPDFPreview: View {
+    @Environment(\.dismiss) private var dismiss
+    let host: ResOSBridge
+    let projectID: String
+    let path: String
+    let name: String
+
+    @State private var item: PDFMarkup?
+    @State private var error: String?
+    @State private var attempt = 0
+
+    private var library: PDFMarkupLibrary { .init(namespace: host.inkOrigin, projectID: projectID) }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let item {
+                    PDFMarkupView(host: host, projectID: projectID, library: library, item: item,
+                                  close: { dismiss() })
+                } else if let error {
+                    ContentUnavailableView {
+                        Label("Can’t open PDF", systemImage: "doc")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("Retry") { errorRetry() }
+                    }
+                } else {
+                    ProgressView("Opening PDF")
+                }
+            }
+            .toolbar {
+                if item == nil {
+                    ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                }
+            }
+        }
+        .task(id: attempt) {
+            do {
+                guard try await host.features().contains("projectPDFs") else {
+                    error = "Update ResOS to open project PDFs here. You can also import a copy from Files."
+                    return
+                }
+                let data = try await host.pdf(project: projectID, path: path)
+                try Task.checkCancellation()
+                item = try library.add(data, name: name, projectPath: path)
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func errorRetry() {
+        error = nil
+        attempt += 1
+    }
+}
+
+struct PDFMarkupView: View {
+    let host: ResOSBridge
+    let projectID: String
+    let library: PDFMarkupLibrary
+    let item: PDFMarkup
+    var close: (() -> Void)?
+    var attachToOpenChat: ((Screenshot) -> Void)?
+    var insideLinkedChat = false
+
+    @AppStorage("chatInkTool") private var tool = ChatInkTool.pen
+    @AppStorage("chatLastDrawingTool") private var lastDrawingTool = ChatInkTool.pen
+    @AppStorage("chatInkTip") private var tip = ChatInkTip.variable
+    @AppStorage("chatInkSize") private var size = ChatInkSize.medium
+    @AppStorage("chatInkOpacity") private var opacity = 1.0
+    @AppStorage("chatInkColor") private var color = ChatInkStyle.automaticColor
+    @State private var fingerInk = false
+    @State private var drawingEnabled = true
+    @State private var undoRequest = UUID()
+    @State private var canUndo = false
+    @State private var pdf: MarkupPDF?
+    @State private var pageNumber = 1
+    @State private var page: MarkupPDFPage?
+    @State private var drawing = PKDrawing()
+    @State private var failedSave = false
+    @State private var error: String?
+    @State private var openingChat = false
+    @State private var attachment: Screenshot?
+    @State private var hasChat = false
+    @State private var showChat = false
+    @State private var export: AnnotatedPDFExport?
+    @State private var exporting = false
+
+    var body: some View {
+        Group {
+            if let page {
+                let displayedPage = pageNumber
+                let pageInkColor = color == ChatInkStyle.automaticColor ? 0x000000 : color
+                PDFDrawingPage(
+                    page: page, drawing: drawing,
+                    style: ChatInkStyle(tool: tool, tip: tip, size: size, color: pageInkColor, opacity: opacity),
+                    enabled: drawingEnabled, fingerInk: fingerInk, undoRequest: undoRequest,
+                    onPencilTap: { tool = tool == .eraser ? lastDrawingTool : .eraser },
+                    onDrawing: { updated in
+                        guard pageNumber == displayedPage else { return }
+                        drawing = updated
+                        saveDrawing()
+                    },
+                    onUndoAvailability: { canUndo = $0 }
+                )
+                .id(pageNumber)
+            } else if error == nil {
+                ProgressView()
+            } else {
+                ContentUnavailableView("Can’t open PDF", systemImage: "doc", description: Text(error ?? ""))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .navigationTitle(item.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let close {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done", action: close).disabled(failedSave || openingChat)
+                }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Toggle(isOn: $drawingEnabled) { Label("Draw", systemImage: "pencil.tip") }
+                    .toggleStyle(.button)
+                    .disabled(page == nil)
+                if !insideLinkedChat || attachToOpenChat != nil {
+                    Button("Ask about this page", systemImage: "bubble.left") {
+                        Task { await openChat(includingPage: true) }
+                    }
+                    .disabled(page == nil || openingChat || failedSave)
+                }
+                Menu("PDF actions", systemImage: "ellipsis.circle") {
+                    if !insideLinkedChat, hasChat {
+                        Button("Open linked chat", systemImage: "link") {
+                            Task { await openChat(includingPage: false) }
+                        }
+                    }
+                    Button("Export annotated PDF", systemImage: "square.and.arrow.up", action: exportPDF)
+                }
+                .disabled(page == nil || openingChat || failedSave)
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if page != nil, drawingEnabled {
+                ChatInkToolbar(tool: $tool, tip: $tip, size: $size, color: $color, opacity: $opacity,
+                               fingerInk: $fingerInk, canUndo: canUndo, onUndo: { undoRequest = UUID() },
+                               automaticInkColor: .black)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let pdf, page != nil {
+                HStack {
+                    if failedSave { Button("Retry saving") { saveDrawing() } }
+                    Button { selectPage(pageNumber - 1) } label: {
+                        Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Previous page")
+                    .disabled(pageNumber == 1)
+                    Text("Page \(pageNumber) of \(pdf.pageCount)").monospacedDigit()
+                        .accessibilityIdentifier("pdf-page-number")
+                    Button { selectPage(pageNumber + 1) } label: {
+                        Image(systemName: "chevron.right").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Next page")
+                    .disabled(pageNumber == pdf.pageCount)
+                }
+                .buttonStyle(.borderless)
+                .frame(maxWidth: .infinity)
+                .background(.bar)
+            }
+        }
+        .task {
+            guard pdf == nil else { return }
+            do {
+                hasChat = try library.record(item.id)?.hasChat == true
+                pdf = try MarkupPDF(data: Data(contentsOf: library.originalURL(item), options: .mappedIfSafe))
+                selectPage(1)
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+        .onChange(of: tool) { previous, value in
+            if value == .eraser, previous != .eraser, lastDrawingTool != previous {
+                lastDrawingTool = previous
+            }
+        }
+        .navigationDestination(isPresented: $showChat) {
+            ConversationView(host: host, projectID: projectID, chatID: item.chatID, initialScreenshot: attachment)
+        }
+        .fileExporter(isPresented: $exporting, document: export, contentType: .pdf,
+                      defaultFilename: (item.name as NSString).deletingPathExtension + " annotated") { result in
+            if case .failure(let error) = result { self.error = error.localizedDescription }
+            export = nil
+        }
+        .alert("PDF markup", isPresented: Binding(
+            get: { page != nil && error != nil }, set: { if !$0 { error = nil } }
+        )) {
+            if failedSave { Button("Retry saving") { saveDrawing() } }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(error ?? "")
+        }
+        .navigationBarBackButtonHidden(failedSave || openingChat)
+        .interactiveDismissDisabled(failedSave || openingChat)
+    }
+
+    private func selectPage(_ number: Int) {
+        guard !failedSave else { saveDrawing(); return }
+        do {
+            let selected = try pdf?.page(number)
+            let drawing = try library.drawing(for: item, page: number)
+            pageNumber = number
+            page = selected
+            self.drawing = drawing
+            canUndo = false
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func saveDrawing() {
+        do {
+            try library.save(drawing, for: item, page: pageNumber)
+            if failedSave { error = nil }
+            failedSave = false
+        } catch {
+            failedSave = true
+            self.error = "BoardGPT couldn’t save the drawing. Try saving again before leaving this page."
+        }
+    }
+
+    private func exportPDF() {
+        guard let pdf, !failedSave else { saveDrawing(); return }
+        do {
+            export = try AnnotatedPDFExport(data: pdf.export { try library.drawing(for: item, page: $0) })
+            exporting = true
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func openChat(includingPage: Bool) async {
+        guard let page, !openingChat, !failedSave else { return }
+        openingChat = true
+        defer { openingChat = false }
+        do {
+            let screenshot = try includingPage
+                ? page.screenshot(with: drawing, context: "Page \(pageNumber) of \(item.name)") : nil
+            if let screenshot, let attachToOpenChat {
+                attachToOpenChat(screenshot)
+                return
+            }
+            let features = try await host.features()
+            guard !includingPage || features.contains("images") else {
+                error = "This ResOS connection doesn’t support image prompts."
+                return
+            }
+            var record = try library.record(item.id) ?? item
+            if !record.hasChat {
+                guard features.contains("createChat") else {
+                    error = "This ResOS connection doesn’t support creating a linked chat."
+                    return
+                }
+                let chat = try await host.createChat(id: item.chatID, project: projectID)
+                guard chat.id == item.chatID else { throw BridgeError.invalidResponse }
+                record.hasChat = true
+                try library.save(record)
+            }
+            hasChat = true
+            attachment = screenshot
+            showChat = true
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct PDFDrawingPage: UIViewRepresentable {
+    let page: MarkupPDFPage
+    let drawing: PKDrawing
+    let style: ChatInkStyle
+    let enabled: Bool
+    let fingerInk: Bool
+    let undoRequest: UUID
+    let onPencilTap: () -> Void
+    let onDrawing: (PKDrawing) -> Void
+    let onUndoAvailability: (Bool) -> Void
+
+    func makeUIView(context: Context) -> PDFPageScrollView {
+        PDFPageScrollView(page: page, drawing: drawing)
+    }
+
+    func updateUIView(_ view: PDFPageScrollView, context: Context) {
+        view.onDrawing = onDrawing
+        view.onUndoAvailability = onUndoAvailability
+        view.configure(style: style, enabled: enabled, fingerInk: fingerInk,
+                       undoRequest: undoRequest, onPencilTap: onPencilTap)
+    }
+}
+
+private final class PDFPageScrollView: UIScrollView, UIScrollViewDelegate, PKCanvasViewDelegate {
+    private let paper: UIImageView
+    private let canvas = PencilInkCanvas()
+    private var viewport = CGSize.zero
+    private var style: ChatInkStyle?
+    private var undoRequest: UUID?
+    var onDrawing: ((PKDrawing) -> Void)?
+    var onUndoAvailability: ((Bool) -> Void)?
+
+    init(page: MarkupPDFPage, drawing: PKDrawing) {
+        paper = UIImageView(image: page.preview())
+        super.init(frame: .zero)
+        paper.frame = page.bounds
+        paper.isUserInteractionEnabled = true
+        paper.clipsToBounds = true
+        backgroundColor = .secondarySystemBackground
+        contentInsetAdjustmentBehavior = .never
+        decelerationRate = .fast
+        delegate = self
+        panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        addSubview(paper)
+        contentSize = paper.bounds.size
+        canvas.frame = paper.bounds
+        canvas.backgroundColor = .clear
+        canvas.isOpaque = false
+        canvas.isScrollEnabled = false
+        canvas.contentInsetAdjustmentBehavior = .never
+        canvas.overrideUserInterfaceStyle = .light
+        canvas.drawing = drawing
+        canvas.delegate = self
+        canvas.isAccessibilityElement = true
+        canvas.accessibilityLabel = "PDF drawing canvas"
+        canvas.accessibilityIdentifier = "pdf-drawing-canvas"
+        canvas.accessibilityValue = "\(drawing.strokes.count) strokes"
+        paper.addSubview(canvas)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Use init(page:drawing:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if viewport != bounds.size, bounds.width > 0, bounds.height > 0 {
+            let atFit = viewport == .zero || zoomScale <= minimumZoomScale + 0.001
+            viewport = bounds.size
+            let fit = min((bounds.width - 24) / paper.bounds.width, (bounds.height - 24) / paper.bounds.height)
+            maximumZoomScale = max(1, fit) * 3
+            minimumZoomScale = max(0.001, fit)
+            if atFit { zoomScale = minimumZoomScale }
+        }
+        centerPage()
+    }
+
+    func configure(style: ChatInkStyle, enabled: Bool, fingerInk: Bool, undoRequest: UUID, onPencilTap: @escaping () -> Void) {
+        canvas.isUserInteractionEnabled = enabled
+        canvas.accessibilityElementsHidden = !enabled
+        canvas.onPencilTap = enabled ? onPencilTap : nil
+        canvas.drawingPolicy = fingerInk ? .anyInput : .pencilOnly
+        panGestureRecognizer.minimumNumberOfTouches = enabled && fingerInk ? 2 : 1
+        if self.style != style {
+            self.style = style
+            canvas.tool = style.makeTool()
+        }
+        if let previous = self.undoRequest, previous != undoRequest {
+            DispatchQueue.main.async { [weak self] in self?.canvas.undoManager?.undo() }
+        }
+        self.undoRequest = undoRequest
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { paper }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { centerPage() }
+
+    func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        let drawing = canvasView.drawing
+        canvas.accessibilityValue = "\(drawing.strokes.count) strokes"
+        onDrawing?(drawing)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            onUndoAvailability?(canvas.undoManager?.canUndo == true)
+        }
+    }
+
+    private func centerPage() {
+        paper.center = CGPoint(x: max(contentSize.width, bounds.width) / 2,
+                               y: max(contentSize.height, bounds.height) / 2)
+    }
+}

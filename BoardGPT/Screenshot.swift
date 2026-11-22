@@ -5,6 +5,7 @@ struct Screenshot: Identifiable {
     let id = UUID()
     let preview: UIImage
     let jpeg: Data
+    let context: String?
 
     enum ImportError: LocalizedError {
         case unsupported
@@ -24,12 +25,12 @@ struct Screenshot: Identifiable {
         return UIImage(cgImage: image)
     }
 
-    static func prepare(_ data: Data) throws -> Self {
+    static func prepare(_ data: Data, context: String? = nil) throws -> Self {
         guard data.count <= 64 * 1024 * 1024 else { throw ImportError.unsupported }
         for size in [2000, 1400, 1000] {
             let image = try thumbnail(in: data, maxPixels: size)
             if let jpeg = image.jpegData(compressionQuality: 0.85), jpeg.count <= 2 * 1024 * 1024 {
-                return Self(preview: image, jpeg: jpeg)
+                return Self(preview: image, jpeg: jpeg, context: context)
             }
         }
         throw ImportError.unsupported

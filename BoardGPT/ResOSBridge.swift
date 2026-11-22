@@ -11,6 +11,23 @@ struct BridgeChat: Decodable, Hashable, Identifiable {
     let parentId: String?
 }
 
+struct BridgeFileEntry: Decodable, Identifiable {
+    enum Kind: String, Decodable, Identifiable {
+        case directory, file
+
+        var id: Self { self }
+        var title: String { self == .directory ? "New folder" : "New file" }
+    }
+
+    let name: String
+    let kind: Kind
+    var id: String { name }
+}
+
+struct BridgeFileContents: Decodable {
+    let text: String
+}
+
 struct BridgeConversation: Decodable {
     let id: String
     let title: String
@@ -81,6 +98,7 @@ struct BridgeRun: Decodable, Identifiable {
     let status: Status
     let error: String?
     let activity: BridgeRunActivity?
+    var projectWrite: Bool? = nil
 }
 
 struct BridgeRunActivity: Decodable {
@@ -119,9 +137,12 @@ struct BridgeRunContext: Decodable {
 }
 
 struct BridgePrompt: Encodable {
+    private enum CodingKeys: String, CodingKey { case requestId, source, imageJPEG }
+
     let requestId = UUID().uuidString.lowercased()
     let source: String
     var imageJPEG: Data?
+    var projectWrite = false
 }
 
 enum BridgeError: LocalizedError {
@@ -136,9 +157,20 @@ enum BridgeError: LocalizedError {
         case .invalidOrigin: "Enter an HTTPS origin, such as https://resos.example.net."
         case .invalidToken: "Enter the device token issued by ResOS."
         case .invalidResponse: "ResOS returned an unexpected bridge response."
+        case .rejected(401, _): "ResOS declined the device token. If it was replaced, forget the pairing and connect with the current token."
+        case .rejected(502, _), .rejected(503, _), .rejected(504, _): "The ResOS bridge is temporarily unavailable. Check that ResOS is running on Linux and try again."
         case .rejected(let code, let message): message ?? "ResOS returned HTTP \(code)."
         case .disconnected: "Stopped waiting for this run. Refresh its status to continue."
         }
+    }
+
+    static func isTemporaryConnectionFailure(_ error: Error) -> Bool {
+        if case .rejected(let status, _) = error as? Self {
+            return [502, 503, 504].contains(status)
+        }
+        guard let urlError = error as? URLError else { return false }
+        return [.timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet]
+            .contains(urlError.code)
     }
 }
 
@@ -175,8 +207,58 @@ struct ResOSBridge {
         try await load(["v1", "projects"])
     }
 
+    func addProject(path: String) async throws -> BridgeProject {
+        try await load(["v1", "projects"], body: JSONEncoder().encode(["path": path]))
+    }
+
     func chats(project: String) async throws -> [BridgeChat] {
         try await load(["v1", "projects", project, "conversations"])
+    }
+
+    func createChat(id: String, project: String) async throws -> BridgeChat {
+        try await load(["v1", "projects", project, "conversations"], body: JSONEncoder().encode(["id": id]))
+    }
+
+    func files(project: String, folder: String) async throws -> [BridgeFileEntry] {
+        try await load(["v1", "projects", project, "workspace"], relativePath: folder)
+    }
+
+    func sharedFolders(in folder: String) async throws -> [BridgeFileEntry] {
+        try await load(["v1", "folders"], relativePath: folder)
+    }
+
+    func addFolderProject(_ folder: String) async throws -> BridgeProject {
+        try await load(["v1", "folders", "project"], body: JSONEncoder().encode(["path": folder]))
+    }
+
+    func createEntry(_ name: String, kind: BridgeFileEntry.Kind, in folder: String, project: String?) async throws -> BridgeFileEntry {
+        let path = project.map { ["v1", "projects", $0, "workspace"] } ?? ["v1", "folders"]
+        let body = try JSONEncoder().encode(["path": folder, "name": name, "kind": kind.rawValue])
+        return try await load(path, body: body)
+    }
+
+    func file(project: String, path: String) async throws -> BridgeFileContents {
+        try await load(["v1", "projects", project, "workspace-file"], relativePath: path)
+    }
+
+    func pdf(project: String, path: String) async throws -> Data {
+        let request = try makeRequest(["v1", "projects", project, "workspace-pdf"],
+                                      accept: "application/pdf", relativePath: path)
+        let (url, response) = try await session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let http = response as? HTTPURLResponse else { throw BridgeError.invalidResponse }
+        guard http.statusCode == 200 else {
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            let data = try file.read(upToCount: 4096) ?? Data()
+            throw BridgeError.rejected(http.statusCode, (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error)
+        }
+        guard http.mimeType == "application/pdf" else { throw BridgeError.invalidResponse }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let data = try file.read(upToCount: PDFMarkupLibrary.maxBytes + 1) ?? Data()
+        guard data.count <= PDFMarkupLibrary.maxBytes else { throw PDFMarkupError.tooLarge }
+        return data
     }
 
     func conversation(project: String, chat: String) async throws -> BridgeConversation {
@@ -190,6 +272,15 @@ struct ResOSBridge {
         } catch BridgeError.rejected(404, _) {
             return []
         }
+    }
+
+    func allowsProjectWriting(_ project: String) async throws -> Bool {
+        try await projectFeatures(project).contains("projectWriteRuns")
+    }
+
+    func projectFeatures(_ project: String) async throws -> Set<String> {
+        let capabilities: Capabilities = try await load(["v1", "projects", project, "capabilities"])
+        return Set(capabilities.features)
     }
 
     func startDiscussion(_ selection: BridgeSelection, project: String, chat: String) async throws -> BridgeConversation {
@@ -206,7 +297,14 @@ struct ResOSBridge {
 
     func send(_ prompt: BridgePrompt, project: String, chat: String) async throws -> BridgeRun {
         let body = try JSONEncoder().encode(prompt)
-        return try await load(["v1", "projects", project, "conversations", chat, "runs"], body: body)
+        let runs = ["v1", "projects", project, "conversations", chat, "runs"]
+        return try await load(prompt.projectWrite ? runs + ["write"] : runs, body: body)
+    }
+
+    func stopWriteRun(_ run: String, project: String, chat: String) async throws {
+        let _: StopResponse = try await load(
+            ["v1", "projects", project, "conversations", chat, "runs", run, "stop"], body: Data("{}".utf8)
+        )
     }
 
     func runContext(project: String, chat: String, run: String) async throws -> BridgeRunContext {
@@ -247,15 +345,17 @@ struct ResOSBridge {
         return data
     }
 
-    private func load<Value: Decodable>(_ path: [String], body: Data? = nil) async throws -> Value {
-        let (data, _) = try await request(path, body: body)
+    private func load<Value: Decodable>(
+        _ path: [String], body: Data? = nil, relativePath: String? = nil
+    ) async throws -> Value {
+        let (data, _) = try await request(path, body: body, relativePath: relativePath)
         return try JSONDecoder().decode(Value.self, from: data)
     }
 
     private func request(
-        _ path: [String], body: Data? = nil, accept: String = "application/json"
+        _ path: [String], body: Data? = nil, accept: String = "application/json", relativePath: String? = nil
     ) async throws -> (Data, HTTPURLResponse) {
-        let request = try makeRequest(path, body: body, accept: accept)
+        let request = try makeRequest(path, body: body, accept: accept, relativePath: relativePath)
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw BridgeError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
@@ -266,12 +366,19 @@ struct ResOSBridge {
     }
 
     private func makeRequest(
-        _ path: [String], body: Data? = nil, accept: String
+        _ path: [String], body: Data? = nil, accept: String, relativePath: String? = nil
     ) throws -> URLRequest {
         guard path.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy(Self.isPathByte) }) else {
             throw BridgeError.invalidResponse
         }
-        let url = path.reduce(origin) { $0.appendingPathComponent($1) }
+        let endpoint = path.reduce(origin) { $0.appendingPathComponent($1) }
+        var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
+        if let relativePath {
+            components?.queryItems = [URLQueryItem(name: "path", value: relativePath)]
+            let query = components?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            components?.percentEncodedQuery = query
+        }
+        guard let url = components?.url else { throw BridgeError.invalidResponse }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue(accept, forHTTPHeaderField: "Accept")
@@ -289,6 +396,7 @@ struct ResOSBridge {
     }
 
     private struct ErrorBody: Decodable { let error: String }
+    private struct StopResponse: Decodable { let stopped: Bool }
 
     private struct Capabilities: Decodable { let features: [String] }
 

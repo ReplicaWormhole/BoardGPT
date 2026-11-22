@@ -25,6 +25,7 @@ final class BoardGPTUITests: XCTestCase {
     @MainActor
     func testSampleConversationOpensWithoutAHost() throws {
         let app = XCUIApplication()
+        app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
         app.launch()
 
         app.buttons["Open sample conversation"].tap()
@@ -41,8 +42,82 @@ final class BoardGPTUITests: XCTestCase {
     }
 
     @MainActor
+    func testDrawingToolbarQuickControls() throws {
+        let app = XCUIApplication()
+        app.launch()
+        app.buttons["Open sample conversation"].tap()
+        let draw = app.buttons["chat-ink-mode"]
+        XCTAssertTrue(draw.waitForExistence(timeout: 8))
+        draw.tap()
+
+        let crayon = app.buttons["Crayon"]
+        XCTAssertTrue(crayon.waitForExistence(timeout: 5))
+        crayon.tap()
+        XCTAssertTrue(crayon.isSelected)
+        let fine = app.buttons["ink-width-1"]
+        fine.tap()
+        XCTAssertTrue(fine.isSelected)
+        let red = app.buttons["Red ink"]
+        red.tap()
+        XCTAssertTrue(red.isSelected)
+
+        let settings = app.buttons["Stroke settings"]
+        settings.tap()
+        let opacity = app.sliders["Opacity"]
+        XCTAssertTrue(opacity.waitForExistence(timeout: 5))
+        opacity.adjust(toNormalizedSliderPosition: 0.5)
+        let opacityValue = opacity.value as? String
+        XCTAssertNotNil(opacityValue)
+        XCTAssertNotEqual(opacityValue, "100%")
+        app.buttons["Done"].tap()
+        XCTAssertTrue((settings.value as? String)?.contains(try XCTUnwrap(opacityValue)) == true)
+
+        app.buttons["Eraser"].tap()
+        XCTAssertFalse(settings.isEnabled)
+        XCTAssertFalse(fine.isEnabled)
+        crayon.tap()
+        XCTAssertTrue(fine.isSelected)
+    }
+
+    @MainActor
+    func testWorkspaceSidebarTogglesWithoutLeavingChat() throws {
+        guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_SIDEBAR"] == "1" else {
+            throw XCTSkip("This check requires an iPad and an isolated bridge with the sidebar fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-live-smoke")
+        app.launch()
+
+        let project = app.buttons["project-sidebar_fixture"]
+        XCTAssertTrue(project.waitForExistence(timeout: 12))
+        project.tap()
+        let chat = app.buttons["chat-sidebar_chat"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 8))
+        chat.tap()
+        let timeline = app.webViews.firstMatch
+        XCTAssertTrue(timeline.waitForExistence(timeout: 8))
+        let initialWidth = timeline.frame.width
+        XCTAssertGreaterThan(initialWidth, 0)
+        let composer = app.descendants(matching: .any)["chat-composer"].firstMatch
+        composer.tap()
+        composer.typeText("Unsent sidebar draft")
+
+        let sidebar = app.buttons["workspace-sidebar-toggle"]
+        XCTAssertTrue(sidebar.exists)
+        XCTAssertEqual(sidebar.label, "Hide sidebar")
+        sidebar.tap()
+        XCTAssertEqual(sidebar.label, "Show sidebar")
+        XCTAssertGreaterThan(timeline.frame.width, initialWidth + 100)
+        XCTAssertEqual(composer.value as? String, "Unsent sidebar draft")
+        sidebar.tap()
+        XCTAssertTrue(chat.isHittable)
+        XCTAssertEqual(composer.value as? String, "Unsent sidebar draft")
+    }
+
+    @MainActor
     func testSamplePassageOpensAndReopensDiscussion() throws {
         let app = XCUIApplication()
+        app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
         app.launch()
         app.buttons["Open sample conversation"].tap()
 
@@ -122,13 +197,14 @@ final class BoardGPTUITests: XCTestCase {
         XCTAssertEqual(canvas.value as? String, "0 strokes")
 
         app.buttons["Pen"].tap()
-        let tipAndSize = app.buttons["Tip and size"]
-        tipAndSize.tap()
+        let settings = app.buttons["Stroke settings"]
+        settings.tap()
         app.buttons["Fountain nib"].tap()
-        XCTAssertTrue((tipAndSize.value as? String)?.contains("Fountain nib") == true)
-        tipAndSize.tap()
-        app.buttons["Broad"].tap()
-        XCTAssertTrue((tipAndSize.value as? String)?.contains("Broad") == true)
+        app.buttons["Done"].tap()
+        XCTAssertTrue((settings.value as? String)?.contains("Fountain nib") == true)
+        let broad = app.buttons["ink-width-3"]
+        broad.tap()
+        XCTAssertTrue(broad.isSelected)
         let red = app.buttons["Red ink"]
         red.tap()
         XCTAssertTrue(red.isSelected)
@@ -167,7 +243,8 @@ final class BoardGPTUITests: XCTestCase {
         XCTAssertTrue(canvas.waitForExistence(timeout: 8))
         XCTAssertEqual(canvas.value as? String, "1 strokes")
         XCTAssertTrue(red.isSelected)
-        XCTAssertTrue((tipAndSize.value as? String)?.contains("Fountain nib") == true)
+        XCTAssertTrue((settings.value as? String)?.contains("Fountain nib") == true)
+        XCTAssertTrue(broad.isSelected)
         scrollToInkPageTop(canvas, firstMessage: firstMessage)
         XCTAssertEqual(firstMessage.frame.minY, firstFrame.minY, accuracy: 2)
         keepScreenshot("Ink after relaunch")
@@ -200,6 +277,158 @@ final class BoardGPTUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    @MainActor
+    func testSavedLivePairingSurvivesRelaunch() throws {
+        guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_SAVED_PAIRING"] == "1" else {
+            throw XCTSkip("This check requires an iPad already paired to ResOS.")
+        }
+        let app = XCUIApplication()
+        for _ in 0..<2 {
+            app.launch()
+            XCTAssertTrue(app.navigationBars["ResOS projects"].waitForExistence(timeout: 10))
+            let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "project-")).firstMatch
+            XCTAssertTrue(project.waitForExistence(timeout: 15))
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testLiveRepositoryWorkspace() throws {
+        guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_REPO"] == "1" else {
+            throw XCTSkip("This check requires an isolated ResOS bridge with a boardgpt-example checkout.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-live-smoke")
+        app.launch()
+
+        let addProject = app.buttons["Add project"]
+        XCTAssertTrue(addProject.waitForExistence(timeout: 15))
+        addProject.tap()
+        let path = app.textFields["repository-path"]
+        if path.waitForExistence(timeout: 3) {
+            path.tap()
+            path.typeText("boardgpt-example")
+            app.buttons["Link repository"].tap()
+        } else {
+            let folder = app.buttons["boardgpt-example"]
+            XCTAssertTrue(folder.waitForExistence(timeout: 10))
+            folder.tap()
+            app.buttons["Use this folder"].tap()
+        }
+
+        let createChat = app.buttons["New chat"].firstMatch
+        XCTAssertTrue(createChat.waitForExistence(timeout: 12))
+        createChat.tap()
+        XCTAssertTrue(app.staticTexts["Start a conversation"].waitForExistence(timeout: 12))
+
+        let files = app.buttons["Files"].firstMatch
+        if !files.isHittable {
+            app.navigationBars.buttons["boardgpt-example"].firstMatch.tap()
+        }
+        XCTAssertTrue(files.waitForExistence(timeout: 5))
+        files.tap()
+        let notes = app.buttons["notes"]
+        XCTAssertTrue(notes.waitForExistence(timeout: 10))
+        notes.tap()
+        app.buttons["derivation.tex"].tap()
+        XCTAssertTrue(app.staticTexts["BoardGPT preview fixture"].waitForExistence(timeout: 10))
+        app.buttons["Done"].tap()
+        app.buttons["Chats"].tap()
+        XCTAssertTrue(app.buttons["New chat"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testLiveFolderPickerCreatesAProjectAndFile() throws {
+        guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_FOLDER"] == "1" else {
+            throw XCTSkip("This check requires an isolated bridge with writable shared folders.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-live-smoke")
+        app.launch()
+
+        let addProject = app.buttons["Add project"]
+        XCTAssertTrue(addProject.waitForExistence(timeout: 15))
+        addProject.tap()
+        let createEntry = app.buttons["Create entry"].firstMatch
+        XCTAssertTrue(createEntry.waitForExistence(timeout: 10))
+        createEntry.tap()
+        app.buttons["New folder"].tap()
+        let name = "Notes-\(UUID().uuidString.prefix(8))"
+        app.textFields["Name"].tap()
+        app.textFields["Name"].typeText(name)
+        app.buttons["Create"].tap()
+
+        let useFolder = app.buttons["Use this folder"]
+        XCTAssertTrue(useFolder.waitForExistence(timeout: 10))
+        useFolder.tap()
+        let files = app.buttons["Files"].firstMatch
+        XCTAssertTrue(files.waitForExistence(timeout: 10))
+        files.tap()
+        XCTAssertTrue(createEntry.waitForExistence(timeout: 10))
+        createEntry.tap()
+        app.buttons["New file"].tap()
+        app.textFields["Name"].tap()
+        app.textFields["Name"].typeText("draft.tex")
+        app.buttons["Create"].tap()
+        let file = app.buttons["draft.tex"]
+        XCTAssertTrue(file.waitForExistence(timeout: 10))
+        file.tap()
+        XCTAssertTrue(app.navigationBars["draft.tex"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testLiveProjectPDFMarkupAndLinkedChat() throws {
+        guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_PDF"] == "1" else {
+            throw XCTSkip("This check requires an isolated ResOS bridge with the PDF fixture project.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-live-smoke")
+        app.launch()
+        let project = app.buttons["project-pdf_fixture"]
+        XCTAssertTrue(project.waitForExistence(timeout: 15))
+        project.tap()
+        let files = app.buttons["Files"].firstMatch
+        XCTAssertTrue(files.waitForExistence(timeout: 8))
+        files.tap()
+        let paper = app.buttons["paper + draft.pdf"]
+        XCTAssertTrue(paper.waitForExistence(timeout: 8))
+        paper.tap()
+
+        let canvas = app.descendants(matching: .any)["pdf-drawing-canvas"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        let next = app.buttons["Next page"]
+        next.tap()
+        XCTAssertEqual(app.staticTexts["pdf-page-number"].label, "Page 2 of 2")
+        app.buttons["Draw with finger"].tap()
+        let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.30))
+        let end = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.67, dy: 0.46))
+        start.press(forDuration: 0.15, thenDragTo: end)
+        let drawn = NSPredicate(format: "value == %@", "1 strokes")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: drawn, object: canvas)], timeout: 6), .completed)
+        keepScreenshot("Annotated PDF page")
+        app.buttons["Previous page"].tap()
+        XCTAssertEqual(canvas.value as? String, "0 strokes")
+        next.tap()
+        XCTAssertEqual(canvas.value as? String, "1 strokes")
+
+        app.buttons["Ask about this page"].tap()
+        let context = app.staticTexts["Page 2 of paper + draft.pdf"]
+        XCTAssertTrue(context.waitForExistence(timeout: 12))
+        let composer = app.descendants(matching: .any)["chat-composer"].firstMatch
+        composer.tap()
+        composer.typeText("Explain the marked step.")
+        app.buttons["Send"].tap()
+        let prompt = app.webViews.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", "Explain the marked step.")
+        ).firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 15))
+
+        app.buttons["Open linked PDF"].tap()
+        XCTAssertTrue(canvas.waitForExistence(timeout: 8))
+        next.tap()
+        XCTAssertEqual(canvas.value as? String, "1 strokes")
     }
 
     @MainActor

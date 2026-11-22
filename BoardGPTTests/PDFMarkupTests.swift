@@ -1,0 +1,100 @@
+import PDFKit
+import PencilKit
+import Testing
+@testable import BoardGPT
+
+@MainActor
+struct PDFMarkupTests {
+    @Test func savesInkAndChatSeparatelyForEachProjectPDFRevision() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let library = PDFMarkupLibrary(namespace: "test host", projectID: "one", base: base)
+        let bytes = fixture()
+        let localURL = base.appendingPathComponent("Files copy.pdf")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        try bytes.write(to: localURL)
+        let imported = try library.importPDF(from: localURL)
+        #expect(try Data(contentsOf: library.originalURL(imported)) == bytes)
+        let path = "notes/paper + draft.pdf"
+        let item = try library.add(bytes, name: "paper.pdf", projectPath: path)
+        let ink = stroke()
+        try library.save(ink, for: item, page: 2)
+        var linked = item
+        linked.hasChat = true
+        try library.save(linked)
+
+        let reopened = PDFMarkupLibrary(namespace: "test host", projectID: "one", base: base)
+        #expect(try reopened.add(bytes, name: "paper.pdf", projectPath: path).id == item.id)
+        #expect(try reopened.record(item.id)?.chatID == item.chatID)
+        #expect(try reopened.record(item.id)?.hasChat == true)
+        #expect(try reopened.drawing(for: item, page: 1).strokes.isEmpty)
+        #expect(try reopened.drawing(for: item, page: 2).strokes.count == 1)
+        #expect(try Data(contentsOf: reopened.originalURL(item)) == bytes)
+        #expect(try Data(contentsOf: localURL) == bytes)
+
+        let revision = try reopened.add(fixture(rotation: 90), name: "paper.pdf", projectPath: path)
+        #expect(revision.id != item.id)
+        #expect(try reopened.drawing(for: revision, page: 2).strokes.isEmpty)
+        #expect(try reopened.record(item.id)?.hasChat == true)
+        let other = PDFMarkupLibrary(namespace: "test host", projectID: "two", base: base)
+        #expect(try other.record(item.id) == nil)
+        #expect(throws: PDFMarkupError.self) {
+            try reopened.add(Data("broken PDF".utf8), name: "paper.pdf")
+        }
+        #expect(try reopened.records().count == 3)
+    }
+
+    @Test func exportedPDFAndQuestionSnapshotIncludeInkOnlyOnTheDrawnPage() throws {
+        let pdf = try MarkupPDF(data: fixture(rotation: 90))
+        let page = try pdf.page(2)
+        #expect(page.bounds.size == CGSize(width: 300, height: 200))
+        let ink = stroke()
+        let screenshot = try page.screenshot(with: ink, context: "Page 2 of paper.pdf")
+        #expect(screenshot.context == "Page 2 of paper.pdf")
+        #expect(screenshot.jpeg.count <= 2 * 1024 * 1024)
+        #expect(try redPixels(in: screenshot.preview) > 100)
+
+        let exported = try MarkupPDF(data: pdf.export { number in number == 2 ? ink : PKDrawing() })
+        #expect(exported.pageCount == 2)
+        #expect(try exported.page(2).bounds == page.bounds)
+        #expect(try redPixels(in: exported.page(1).preview()) == 0)
+        #expect(try redPixels(in: exported.page(2).preview()) > 100)
+        #expect(try redPixels(in: page.preview()) == 0)
+    }
+
+    private func fixture(rotation: Int = 0) -> Data {
+        let size = CGRect(x: 0, y: 0, width: 200, height: 300)
+        let data = UIGraphicsPDFRenderer(bounds: size).pdfData { output in
+            for _ in 1...2 {
+                output.beginPage()
+                output.cgContext.setFillColor(UIColor.blue.cgColor)
+                output.cgContext.fill(CGRect(x: 20, y: 25, width: 70, height: 40))
+            }
+        }
+        guard rotation != 0, let pdf = PDFDocument(data: data), let page = pdf.page(at: 1) else { return data }
+        page.rotation = rotation
+        return pdf.dataRepresentation() ?? data
+    }
+
+    private func stroke() -> PKDrawing {
+        let points = [CGPoint(x: 30, y: 80), CGPoint(x: 90, y: 110)].enumerated().map { index, location in
+            PKStrokePoint(location: location, timeOffset: Double(index) * 0.1, size: CGSize(width: 12, height: 12),
+                          opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+        let path = PKStrokePath(controlPoints: points, creationDate: Date())
+        return PKDrawing(strokes: [PKStroke(ink: PKInk(.pen, color: .red), path: path)])
+    }
+
+    private func redPixels(in image: UIImage) throws -> Int {
+        let source = try #require(image.cgImage)
+        let context = try #require(CGContext(data: nil, width: source.width, height: source.height,
+                                            bitsPerComponent: 8, bytesPerRow: source.width * 4,
+                                            space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        return stride(from: 0, to: source.width * source.height * 4, by: 4).reduce(into: 0) { count, offset in
+            if pixels[offset] > 150 && pixels[offset + 1] < 90 && pixels[offset + 2] < 90 { count += 1 }
+        }
+    }
+}

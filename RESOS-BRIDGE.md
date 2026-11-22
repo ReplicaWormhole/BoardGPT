@@ -14,7 +14,7 @@ When the bridge gains its first optional feature, add a capabilities response. A
 
 ## Transport and authentication
 
-Provide an HTTPS origin that the iPad can reach and whose certificate it trusts. Use a private network or tunnel between the devices. In this first slice, the user enters the origin and a ResOS-issued bearer token manually. The iPad keeps the token in memory for the session. ResOS issues a revocable token scoped to selected projects and permits read-only Codex runs through the bridge. Set the credential in the Authorization header. Keep OpenAI credentials and the raw Codex App Server on Linux.
+Provide an HTTPS origin that the iPad can reach and whose certificate it trusts. Use a private network or tunnel between the devices. The user enters the origin and a ResOS-issued bearer token to pair. After the first successful project request, BoardGPT stores the pairing in the iPad's device-only Keychain and restores it on launch. Temporary outages retain the pairing. **Forget pairing** removes it. ResOS issues a revocable token scoped to selected projects and permits read-only Codex runs through the bridge. Set the credential in the Authorization header. Keep OpenAI credentials and the raw Codex App Server on Linux.
 
 Treat identifiers as opaque ASCII strings containing letters, digits, underscores, and hyphens. Return bodies as UTF-8 JSON. The shapes below are the public bridge shapes.
 
@@ -27,9 +27,29 @@ Treat identifiers as opaque ASCII strings containing letters, digits, underscore
 
 A conversation snapshot contains `id`, `title`, `messages` in reading order, and `runs`. The [bridge fixture](BoardGPT/BridgeFixture.json) shows the exact JSON. Message `source` is the original UTF-8 text, including Markdown or LaTeX delimiters. Each message includes `id`, `revisionId`, and `role`, which is either `user` or `assistant`.
 
+### Creating projects and chats
+
+- With `addProject`, `POST /v1/projects` accepts `{"path":"research/notes"}` and returns the registered `{id,name}` with status 200. ResOS explicitly enables this capability for its owner pairing and a configured Linux directory. Absolute paths and paths relative to that directory are accepted only if the resolved folder is a Git checkout inside the configured directory. Registration reuses the project ID for the same checkout, keeps the files in place, and returns no filesystem path.
+- With `createChat`, `POST /v1/projects/{projectId}/conversations` accepts `{"id":"d5778698-afcc-481a-b02c-f7d13cbd2d17"}` and returns `{id,title}` with status 200. The client supplies a lowercase UUIDv4 and reuses it on retry. ResOS creates an empty top-level conversation or returns the existing chat with that ID in the same project. Creation starts no model run.
+- Both routes require authentication. Chat creation requires access to the project. Invalid input returns 400, and unavailable projects or disabled routes return 404. Older clients can continue using the existing list routes.
+
+### Browsing project files
+
+With `projectFiles`, `GET /v1/projects/{projectId}/workspace?path=notes` returns an array of `{name,kind}` entries. Omit `path` to list the project root. `GET /v1/projects/{projectId}/workspace-file?path=notes/example.tex` returns `{text}` for a UTF-8 file up to 4 MiB. Both routes use the existing project scope and ResOS workspace containment checks. Paths are project-relative. The bridge excludes hidden files and folders, symlinks, and unsupported previews.
+
+- With `projectPDFs`, `GET /v1/projects/{projectId}/workspace-pdf?path=notes/paper.pdf` returns the PDF bytes as `application/pdf` with `Cache-Control: no-store`. It uses the same read scope and containment rules, accepts regular `.pdf` files up to 32 MiB, and returns 404 for inaccessible or unsupported files. The route needs no workspace write permission.
+- With `folderPicker`, `GET /v1/folders?path=research` lists folders inside the ResOS share. `POST /v1/folders/project` accepts `{"path":"research/notes"}` and links that folder as a project, including ordinary folders. Selecting an already-linked folder returns the existing project ID.
+- With `sharedFolderCreate`, `POST /v1/folders` accepts `{"path":"research","name":"notes","kind":"directory"}`. With `workspaceCreate` in a project's capabilities, `POST /v1/projects/{projectId}/workspace` accepts the same input using a project-relative parent and allows `kind` to be `file` (empty) or `directory`. A name collision returns 409 and preserves the original entry.
+
 In the ResOS adapter, project IDs and names come from the project registry. Flatten the existing chat turns and saved replies into the message list. Use the existing question and answer revision identities so a later passage-selection request can refer back to the same source. Keep job IDs, request IDs, and statuses from the existing chat service.
 
 POST accepts `{"requestId":"ios-generated-uuid","source":"Question text"}`. Accepting a request creates the user message and a durable run in ResOS. Use existing notebook and job storage. Bind the run to the selected project and apply ResOS's Codex Ask permissions. Preserve the source string.
+
+### Project write runs
+
+ResOS enables `projectWriteRuns` for its owner pairing when `RESOS_BRIDGE_WRITE_ROOTS` lists approved Linux directories and the bridge uses Codex. `GET /v1/projects/{projectId}/capabilities` reports the capability only for a registered, available project within those directories. The composer defaults to **Ask**. Selecting **Edit project** applies to the next message and switches its submission to `POST /v1/projects/{projectId}/conversations/{conversationId}/runs/write`. The server rejects disabled writes and treats the permission as part of the saved request, including retries.
+
+The write route allows changes inside the project. The Codex command sandbox disables network access and escalation. A write-enabled job reports `projectWrite: true` in run snapshots and events. `POST /v1/projects/{projectId}/conversations/{conversationId}/runs/{runId}/stop` stops that write job in the same conversation. Stopping a run retains changes it already made.
 
 The run has `id`, `requestId`, `status`, and an optional human-readable `error`. Status is one of `queued`, `running`, `complete`, `interrupted`, or `failed`. A complete run appears in the same snapshot as its saved assistant reply. The iPad periodically fetches the snapshot while it waits. This keeps the first contract independent of a streaming transport.
 

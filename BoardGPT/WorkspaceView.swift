@@ -5,70 +5,117 @@ struct WorkspaceView: View {
     @AppStorage("resOSOrigin") private var origin = ""
     @State private var token = ""
     @State private var host: ResOSBridge?
+    @State private var initialProjects: [BridgeProject]?
+    @State private var restoring = true
+    @State private var connecting = false
     @State private var connectionError: String?
     @State private var sample = SampleNotebook()
 
     var body: some View {
-        NavigationStack {
+        Group {
             if let host {
-                ProjectsView(host: host) {
-                    self.host = nil
-                }
+                ProjectsView(host: host, initialProjects: initialProjects, disconnect: disconnect)
+            } else if restoring {
+                ProgressView("Opening BoardGPT")
             } else {
-                Form {
-                    Section("Connect to Linux") {
-                        TextField("HTTPS origin", text: $origin)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        SecureField("ResOS device token", text: $token)
-                            .textInputAutocapitalization(.never)
-                        Button("Connect", action: connect)
-                            .disabled(origin.isEmpty || token.isEmpty)
-                        if let connectionError {
-                            Text(connectionError).foregroundStyle(.red)
+                NavigationStack {
+                    Form {
+                        Section("Connect to Linux") {
+                            TextField("HTTPS origin", text: $origin)
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            SecureField("ResOS device token", text: $token)
+                                .textInputAutocapitalization(.never)
+                            Button(connecting ? "Connecting…" : "Connect") {
+                                Task { await connect() }
+                            }
+                            .disabled(connecting || origin.isEmpty || token.isEmpty)
+                            if let connectionError {
+                                Text(connectionError).foregroundStyle(.red)
+                            }
+                        }
+                        .disabled(connecting)
+                        Section {
+                            NavigationLink("Open sample conversation") {
+                                ConversationView(sample: sample, chatID: SampleNotebook.rootID)
+                            }
                         }
                     }
-                    Section {
-                        NavigationLink("Open sample conversation") {
-                            ConversationView(sample: sample, chatID: SampleNotebook.rootID)
-                        }
-                    }
+                    .navigationTitle("BoardGPT")
                 }
-                .navigationTitle("BoardGPT")
             }
         }
-        #if DEBUG
-        .task {
-            if ProcessInfo.processInfo.arguments.contains("--boardgpt-live-smoke") {
-                connectLiveSmokeTest()
-            }
-        }
-        #endif
+        .task { await restorePairing() }
     }
 
-    private func connect() {
+    private func restorePairing() async {
+        guard restoring else { return }
+        defer { restoring = false }
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--boardgpt-live-smoke") || arguments.contains("--boardgpt-pair-live") {
+            await connectLiveSmokeTest(savePairing: arguments.contains("--boardgpt-pair-live"))
+            return
+        }
+        #endif
         do {
-            host = try ResOSBridge(origin: origin, token: token)
-            token = ""
-            connectionError = nil
+            guard let pairing = try ResOSPairing.load() else { return }
+            origin = pairing.origin
+            host = try ResOSBridge(origin: pairing.origin, token: pairing.token)
         } catch {
             connectionError = error.localizedDescription
         }
     }
 
-    #if DEBUG
-    private func connectLiveSmokeTest() {
-        struct Connection: Decodable {
-            let origin: String
-            let token: String
+    private func connect() async {
+        guard !connecting else { return }
+        connecting = true
+        connectionError = nil
+        defer { connecting = false }
+        do {
+            let pairing = ResOSPairing(
+                origin: origin.trimmingCharacters(in: .whitespacesAndNewlines),
+                token: token.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            let bridge = try ResOSBridge(origin: pairing.origin, token: pairing.token)
+            let projects = try await bridge.projects()
+            try pairing.save()
+            origin = pairing.origin
+            initialProjects = projects
+            host = bridge
+            token = ""
+        } catch {
+            connectionError = error.localizedDescription
         }
+    }
+
+    private func disconnect() throws {
+        #if DEBUG
+        let smokeTest = ProcessInfo.processInfo.arguments.contains("--boardgpt-live-smoke")
+        #else
+        let smokeTest = false
+        #endif
+        if !smokeTest { try ResOSPairing.remove() }
+        initialProjects = nil
+        connectionError = nil
+        host = nil
+    }
+
+    #if DEBUG
+    private func connectLiveSmokeTest(savePairing: Bool) async {
         let file = URL.cachesDirectory.appendingPathComponent("boardgpt-live-smoke.json")
         do {
             let data = try Data(contentsOf: file)
             try FileManager.default.removeItem(at: file)
-            let connection = try JSONDecoder().decode(Connection.self, from: data)
-            host = try ResOSBridge(origin: connection.origin, token: connection.token)
+            let pairing = try JSONDecoder().decode(ResOSPairing.self, from: data)
+            if savePairing {
+                origin = pairing.origin
+                token = pairing.token
+                await connect()
+            } else {
+                host = try ResOSBridge(origin: pairing.origin, token: pairing.token)
+            }
         } catch {
             connectionError = "The live test connection could not be loaded."
         }
@@ -77,44 +124,235 @@ struct WorkspaceView: View {
 }
 
 private struct ProjectsView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let host: ResOSBridge
-    let disconnect: () -> Void
+    let disconnect: () throws -> Void
 
-    @State private var projects: [BridgeProject] = []
-    @State private var loaded = false
-    @State private var error: String?
+    @State private var projects: [BridgeProject]?
+    @State private var loading = false
+    @State private var error: Error?
+    @State private var disconnectError: String?
+    @State private var capabilities: Set<String> = []
+    @State private var addingProject = false
+    @State private var selectedProjectID: String?
+    @State private var selectedChatID: String?
+    @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var columnsBeforeFocus: NavigationSplitViewVisibility = .all
+    @State private var compactColumn: NavigationSplitViewColumn = .sidebar
+
+    init(host: ResOSBridge, initialProjects: [BridgeProject]?, disconnect: @escaping () throws -> Void) {
+        self.host = host
+        self.disconnect = disconnect
+        _projects = State(initialValue: initialProjects)
+    }
+
+    private var selectedProject: BridgeProject? {
+        projects?.first { $0.id == selectedProjectID }
+    }
 
     var body: some View {
-        List(projects) { project in
-            NavigationLink(project.name) {
-                ChatsView(host: host, project: project)
+        NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
+            projectList
+                .navigationSplitViewColumnWidth(min: 170, ideal: 220)
+        } content: {
+            if let selectedProject {
+                ChatsView(host: host, project: selectedProject, capabilities: capabilities, selection: $selectedChatID) {
+                    compactColumn = .detail
+                }
+                .id(selectedProject.id)
+                .navigationSplitViewColumnWidth(min: 185, ideal: 245)
+            } else {
+                ContentUnavailableView("Select a project", systemImage: "folder")
             }
-            .accessibilityIdentifier("project-" + project.id)
+        } detail: {
+            NavigationStack {
+                Group {
+                    if let selectedProject, let selectedChatID {
+                        ConversationView(host: host, projectID: selectedProject.id, chatID: selectedChatID)
+                            .id(selectedChatID)
+                    } else {
+                        ContentUnavailableView("Select a chat", systemImage: "bubble.left")
+                    }
+                }
+                .toolbar {
+                    if horizontalSizeClass == .regular {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button(columns == .detailOnly ? "Show sidebar" : "Hide sidebar",
+                                   systemImage: columns == .detailOnly ? "arrow.right.to.line" : "arrow.left.to.line") {
+                                withAnimation {
+                                    if columns == .detailOnly {
+                                        columns = columnsBeforeFocus
+                                    } else {
+                                        columnsBeforeFocus = columns
+                                        columns = .detailOnly
+                                    }
+                                }
+                            }
+                            .accessibilityIdentifier("workspace-sidebar-toggle")
+                        }
+                    }
+                }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .onChange(of: selectedProjectID) { selectedChatID = nil }
+    }
+
+    private var projectList: some View {
+        List(projects ?? [], selection: $selectedProjectID) { project in
+            NavigationLink(value: project.id) { Label(project.name, systemImage: "folder") }
+                .accessibilityIdentifier("project-" + project.id)
         }
         .navigationTitle("ResOS projects")
         .toolbar {
-            Button("Disconnect", action: disconnect)
+            if capabilities.contains("addProject") {
+                Button("Add project", systemImage: "plus") { addingProject = true }
+                    .disabled(loading)
+            }
+            Button("Forget pairing") { forgetPairing() }
+        }
+        .sheet(isPresented: $addingProject) {
+            if capabilities.contains("folderPicker") {
+                NavigationStack {
+                    RepositoryFilesView(host: host, projectID: nil,
+                                        canCreateSharedFolder: capabilities.contains("sharedFolderCreate"),
+                                        onChooseFolder: selectAddedProject)
+                        .navigationTitle("Choose project folder")
+                }
+            } else {
+                AddProjectView(host: host, onAdd: selectAddedProject)
+            }
         }
         .overlay {
-            if let error {
-                ContentUnavailableView("Can’t load projects", systemImage: "exclamationmark.circle", description: Text(error))
-            } else if !loaded {
-                ProgressView()
-            } else if projects.isEmpty {
+            if let error, projects?.isEmpty != false {
+                ContentUnavailableView {
+                    Label("Can’t load projects", systemImage: "exclamationmark.circle")
+                } description: {
+                    Text(error.localizedDescription)
+                } actions: {
+                    Button("Retry") { Task { await load() } }
+                        .disabled(loading)
+                }
+            } else if projects == nil {
+                ProgressView("Connecting to ResOS")
+            } else if projects?.isEmpty == true {
                 ContentUnavailableView("No projects", systemImage: "folder")
             }
         }
-        .task { await load() }
-        .refreshable { await load() }
+        .safeAreaInset(edge: .bottom) {
+            if let error, projects?.isEmpty == false {
+                Text(error.localizedDescription)
+                    .font(.footnote)
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(.regularMaterial)
+            }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            async let features = host.features()
+            if projects == nil || error != nil { await load(retrying: true) }
+            if let available = try? await features { capabilities = available }
+        }
+        .refreshable {
+            await load()
+            if let available = try? await host.features() { capabilities = available }
+        }
+        .alert("Can’t forget pairing", isPresented: Binding(
+            get: { disconnectError != nil },
+            set: { if !$0 { disconnectError = nil } }
+        )) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(disconnectError ?? "")
+        }
     }
 
-    private func load() async {
+    private func selectAddedProject(_ project: BridgeProject) {
+        var updated = projects ?? []
+        if !updated.contains(where: { $0.id == project.id }) { updated.append(project) }
+        projects = updated
+        error = nil
+        selectedProjectID = project.id
+        compactColumn = .content
+    }
+
+    private func forgetPairing() {
         do {
-            projects = try await host.projects()
-            loaded = true
-            error = nil
+            try disconnect()
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            disconnectError = error.localizedDescription
+        }
+    }
+
+    private func load(retrying: Bool = false) async {
+        guard !loading, !addingProject else { return }
+        loading = true
+        defer { loading = false }
+        for attempt in 0...(retrying ? 2 : 0) {
+            do {
+                if attempt > 0 { try await Task.sleep(for: .seconds(attempt)) }
+                let updatedProjects = try await host.projects()
+                try Task.checkCancellation()
+                projects = updatedProjects
+                error = nil
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = error
+                guard BridgeError.isTemporaryConnectionFailure(error) else { return }
+            }
+        }
+    }
+}
+
+private struct AddProjectView: View {
+    @Environment(\.dismiss) private var dismiss
+    let host: ResOSBridge
+    let onAdd: (BridgeProject) -> Void
+
+    @State private var path = ""
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Repository path on Linux", text: $path)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("repository-path")
+                    .disabled(saving)
+                Text("Enter a repository folder already cloned on the ResOS host.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .navigationTitle("Add project")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(saving ? "Linking…" : "Link repository") { Task { await add() } }
+                        .disabled(saving || path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .interactiveDismissDisabled(saving)
+    }
+
+    private func add() async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            let project = try await host.addProject(path: path)
+            dismiss()
+            onAdd(project)
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }
@@ -122,19 +360,52 @@ private struct ProjectsView: View {
 private struct ChatsView: View {
     let host: ResOSBridge
     let project: BridgeProject
+    let capabilities: Set<String>
+    @Binding var selection: String?
+    let showChat: () -> Void
 
     @State private var chats: [BridgeChat] = []
     @State private var expanded: Set<String> = []
     @State private var loaded = false
+    @State private var loading = false
+    @State private var creating = false
+    @State private var newChatID = UUID().uuidString.lowercased()
+    @State private var browsingFiles = false
+    @State private var browsingPDFs = false
     @State private var error: String?
 
     var body: some View {
-        List(visibleChats, id: \.chat.id) { row in
+        Group {
+            if browsingFiles {
+                RepositoryFilesView(host: host, projectID: project.id)
+            } else {
+                chatList
+            }
+        }
+        .navigationTitle(project.name)
+        .toolbar {
+            Button("PDFs", systemImage: "doc.richtext") { browsingPDFs = true }
+            if capabilities.contains("projectFiles") {
+                Button(browsingFiles ? "Chats" : "Files", systemImage: browsingFiles ? "bubble.left" : "folder") {
+                    browsingFiles.toggle()
+                }
+            }
+            if capabilities.contains("createChat"), !browsingFiles {
+                Button("New chat", systemImage: "square.and.pencil") { Task { await createChat() } }
+                    .disabled(loading || creating)
+            }
+        }
+        .sheet(isPresented: $browsingPDFs, onDismiss: { Task { await load() } }) {
+            WorkspacePDFsView(host: host, projectID: project.id,
+                              library: PDFMarkupLibrary(namespace: host.inkOrigin, projectID: project.id))
+        }
+    }
+
+    private var chatList: some View {
+        List(visibleChats, id: \.chat.id, selection: $selection) { row in
             let chat = row.chat
             HStack {
-                NavigationLink(chat.title) {
-                    ConversationView(host: host, projectID: project.id, chatID: chat.id)
-                }
+                NavigationLink(chat.title, value: chat.id)
                 .accessibilityIdentifier("chat-" + chat.id)
                 .contextMenu {
                     if row.hasChildren {
@@ -157,7 +428,6 @@ private struct ChatsView: View {
             }
             .padding(.leading, CGFloat(min(row.depth, 5)) * 18)
         }
-        .navigationTitle(project.name)
         .overlay {
             if let error {
                 ContentUnavailableView("Can’t load conversations", systemImage: "exclamationmark.circle", description: Text(error))
@@ -193,6 +463,9 @@ private struct ChatsView: View {
     }
 
     private func load() async {
+        guard !loading, !creating else { return }
+        loading = true
+        defer { loading = false }
         do {
             chats = try await host.chats(project: project.id)
             loaded = true
@@ -201,9 +474,26 @@ private struct ChatsView: View {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
+
+    private func createChat() async {
+        guard !loading, !creating else { return }
+        creating = true
+        defer { creating = false }
+        do {
+            let chat = try await host.createChat(id: newChatID, project: project.id)
+            if !chats.contains(where: { $0.id == chat.id }) { chats.append(chat) }
+            loaded = true
+            error = nil
+            selection = chat.id
+            showChat()
+            newChatID = UUID().uuidString.lowercased()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
 }
 
-private struct ConversationView: View {
+struct ConversationView: View {
     private struct ActiveInk: Identifiable {
         let id = UUID()
         let message: BridgeMessage
@@ -213,6 +503,7 @@ private struct ConversationView: View {
     private enum Destination: Hashable, Identifiable {
         case discussion(String)
         case source(BridgeAnchor)
+        case linkedPDF(PDFMarkup)
 
         var id: Self { self }
     }
@@ -258,6 +549,9 @@ private struct ConversationView: View {
     @State private var inspectedRun: BridgeRun?
     @State private var canStream = false
     @State private var canInspectContext = false
+    @State private var canWrite = false
+    @State private var allowEdits = false
+    @State private var stopping = false
     @State private var error: String?
     @State private var canDiscuss = false
     @State private var canAttach = false
@@ -272,12 +566,15 @@ private struct ConversationView: View {
     @State private var screenshot: Screenshot?
     @State private var openedScreenshot: Screenshot?
     @State private var requestedImage: String?
+    @State private var linkedPDF: PDFMarkup?
     @State private var inkEnabled = false
     @State private var activeInk: ActiveInk?
     @State private var inkRevisions: Set<String> = []
     @AppStorage("chatInkTool") private var inkTool = ChatInkTool.pen
+    @AppStorage("chatLastDrawingTool") private var lastDrawingTool = ChatInkTool.pen
     @AppStorage("chatInkTip") private var inkTip = ChatInkTip.variable
     @AppStorage("chatInkSize") private var inkSize = ChatInkSize.medium
+    @AppStorage("chatInkOpacity") private var inkOpacity = 1.0
     @AppStorage("chatInkColor") private var inkColor = ChatInkStyle.automaticColor
     @State private var fingerInk = false
     @State private var undoInkRequest = UUID()
@@ -296,6 +593,11 @@ private struct ConversationView: View {
         InkNotebook(namespace: host?.inkOrigin ?? "sample", conversationID: chatID)
     }
 
+    private var pdfLibrary: PDFMarkupLibrary? {
+        guard let host, let projectID else { return nil }
+        return PDFMarkupLibrary(namespace: host.inkOrigin, projectID: projectID)
+    }
+
     init(sample: SampleNotebook, chatID: String, focus: BridgeAnchor? = nil, revealInParent: ((BridgeAnchor) -> Void)? = nil) {
         self.sample = sample
         self.chatID = chatID
@@ -305,13 +607,15 @@ private struct ConversationView: View {
         _focusSelection = State(initialValue: focus)
     }
 
-    init(host: ResOSBridge, projectID: String, chatID: String, focus: BridgeAnchor? = nil, revealInParent: ((BridgeAnchor) -> Void)? = nil) {
+    init(host: ResOSBridge, projectID: String, chatID: String, focus: BridgeAnchor? = nil,
+         revealInParent: ((BridgeAnchor) -> Void)? = nil, initialScreenshot: Screenshot? = nil) {
         self.host = host
         self.projectID = projectID
         self.chatID = chatID
         self.revealInParent = revealInParent
         sample = nil
         _focusSelection = State(initialValue: focus)
+        _screenshot = State(initialValue: initialScreenshot)
     }
 
     var body: some View {
@@ -333,11 +637,12 @@ private struct ConversationView: View {
                         namespace: inkNamespace, projectID: projectID, conversationID: chatID
                     ),
                     inkEnabled: inkEnabled,
-                    inkStyle: ChatInkStyle(tool: inkTool, tip: inkTip, size: inkSize, color: inkColor),
+                    inkStyle: ChatInkStyle(tool: inkTool, tip: inkTip, size: inkSize, color: inkColor, opacity: inkOpacity),
                     fingerInk: fingerInk,
                     undoInkRequest: undoInkRequest,
                     onInkUndoAvailability: { canUndoInk = $0 },
                     onInkError: { error = $0 },
+                    onPencilTap: { inkTool = inkTool == .eraser ? lastDrawingTool : .eraser },
                     onDiscussion: openDiscussion,
                     onSelection: { passageToDiscuss = inkEnabled ? nil : $0 },
                     clearSelectionRequest: clearSelectionRequest,
@@ -364,6 +669,10 @@ private struct ConversationView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if let linkedPDF {
+                    Button("Open linked PDF", systemImage: "doc.richtext") { destination = .linkedPDF(linkedPDF) }
+                        .accessibilityHint(linkedPDF.name)
+                }
                 if !inkRevisions.isEmpty {
                     Menu("Previous markup", systemImage: "clock.arrow.circlepath") {
                         ForEach(legacyInkMessages, id: \.revisionId) { message in
@@ -382,7 +691,7 @@ private struct ConversationView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             if inkEnabled {
                 ChatInkToolbar(
-                    tool: $inkTool, tip: $inkTip, size: $inkSize, color: $inkColor, fingerInk: $fingerInk,
+                    tool: $inkTool, tip: $inkTip, size: $inkSize, color: $inkColor, opacity: $inkOpacity, fingerInk: $fingerInk,
                     canUndo: canUndoInk, onUndo: { undoInkRequest = UUID() }
                 )
             }
@@ -407,6 +716,11 @@ private struct ConversationView: View {
             if enabled {
                 composerFocused = false
                 clearPassageSelection()
+            }
+        }
+        .onChange(of: inkTool) { previous, tool in
+            if tool == .eraser, previous != .eraser, lastDrawingTool != previous {
+                lastDrawingTool = previous
             }
         }
         .onChange(of: conversation?.messages, initial: true) { _, _ in updateInkRevisions() }
@@ -439,6 +753,17 @@ private struct ConversationView: View {
                 chat(id, revealInParent: focus)
             case .source(let anchor):
                 chat(anchor.conversationId, focus: anchor)
+            case .linkedPDF(let item):
+                if let pdfLibrary, let remote {
+                    AnyView(PDFMarkupView(
+                        host: remote.host, projectID: remote.projectID, library: pdfLibrary, item: item,
+                        attachToOpenChat: canAttach && pending == nil && screenshot == nil ? { page in
+                            screenshot = page
+                            destination = nil
+                        } : nil,
+                        insideLinkedChat: true
+                    ))
+                }
             }
         }
     }
@@ -522,7 +847,7 @@ private struct ConversationView: View {
         do {
             let bytes = try await remote.host.image(project: remote.projectID, chat: chatID, message: requestedImage)
             try Task.checkCancellation()
-            openedScreenshot = try Screenshot(preview: Screenshot.thumbnail(in: bytes), jpeg: bytes)
+            openedScreenshot = try Screenshot(preview: Screenshot.thumbnail(in: bytes), jpeg: bytes, context: nil)
             self.requestedImage = nil
         } catch {
             if !Task.isCancelled {
@@ -545,7 +870,7 @@ private struct ConversationView: View {
             if let run {
                 switch run.status {
                 case .queued: Text("Queued on Linux")
-                case .running: Text("Running on Linux")
+                case .running: Text(run.projectWrite == true ? "Editing project on Linux" : "Running on Linux")
                 case .complete: EmptyView()
                 case .interrupted: Text(run.error ?? "Run interrupted on Linux")
                 case .failed: Text(run.error ?? "Run failed on Linux")
@@ -561,40 +886,74 @@ private struct ConversationView: View {
                     followRequest = RunFollow(id: run.id)
                 }
             }
-            if let run, !run.status.isFinished, canInspectContext {
-                Button("Run activity", systemImage: "waveform.path") { inspectedRun = run }
-                    .font(.caption)
+            if let run, !run.status.isFinished {
+                HStack {
+                    if canInspectContext {
+                        Button("Run activity", systemImage: "waveform.path") { inspectedRun = run }
+                    }
+                    if run.projectWrite == true {
+                        Button("Stop run", systemImage: "stop.circle") { Task { await stop(run) } }
+                            .disabled(stopping)
+                    }
+                }
+                .font(.caption)
             }
             if let screenshot {
                 HStack {
                     Image(uiImage: screenshot.preview)
                         .resizable().scaledToFit().frame(width: 68, height: 52)
                         .accessibilityLabel("Screenshot preview")
-                    Text("Screenshot")
+                    Text(screenshot.context ?? "Screenshot").lineLimit(2)
                     Button("Remove", systemImage: "xmark.circle") { self.screenshot = nil }
                         .labelStyle(.iconOnly)
                         .disabled(pending != nil)
                 }
             }
-            HStack(alignment: .bottom) {
-                if canAttach {
-                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                        Label("Add screenshot", systemImage: "plus.circle")
-                            .labelStyle(.iconOnly)
-                    }
-                    .disabled(pending != nil)
-                }
+            VStack(alignment: .leading, spacing: 8) {
                 TextField("Message", text: $draft, axis: .vertical)
                     .focused($composerFocused)
                     .lineLimit(1...5)
-                    .padding(8)
                     .disabled(pending != nil)
                     .accessibilityIdentifier("chat-composer")
-                Button("Send", action: send)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(conversation == nil || pending != nil || run?.status.isFinished == false || (
-                        screenshot == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ))
+                HStack(spacing: 12) {
+                    if canAttach {
+                        PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                            Label("Add screenshot", systemImage: "plus.circle")
+                                .labelStyle(.iconOnly)
+                        }
+                        .disabled(pending != nil)
+                    }
+                    if canWrite || pending?.projectWrite == true {
+                        Menu {
+                            Picker("Run permissions", selection: $allowEdits) {
+                                Label("Ask · Read only", systemImage: "bubble.left").tag(false)
+                                Label("Edit project · Allow file changes", systemImage: "pencil.and.list.clipboard").tag(true)
+                            }
+                        } label: {
+                            Label(allowEdits || pending?.projectWrite == true ? "Edit project" : "Ask",
+                                  systemImage: allowEdits || pending?.projectWrite == true ? "pencil" : "bubble.left")
+                        }
+                        .accessibilityIdentifier("run-permissions")
+                        .disabled(pending != nil || run?.status.isFinished == false)
+                    }
+                    Spacer()
+                    Button("Send", systemImage: "arrow.up", action: send)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.circle)
+                        .disabled(
+                            conversation == nil || pending != nil || run?.status.isFinished == false
+                                || (screenshot != nil && !canAttach && remote != nil)
+                                || (screenshot == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        )
+                }
+            }
+            .padding(12)
+            .background(.background, in: RoundedRectangle(cornerRadius: 18))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18)
+                    .strokeBorder(.quaternary)
+                    .allowsHitTesting(false)
             }
         }
         .padding()
@@ -607,11 +966,21 @@ private struct ConversationView: View {
         do {
             if let remote {
                 conversation = try await remote.load()
+                if let id = UUID(uuidString: chatID),
+                   let item = try? pdfLibrary?.record(id), item.hasChat {
+                    linkedPDF = item
+                }
                 if let features = try? await remote.host.features() {
                     canDiscuss = features.contains("discussions")
                     canAttach = features.contains("images")
                     canStream = features.contains("runEvents")
                     canInspectContext = features.contains("runContext")
+                    if features.contains("projectWriteRuns") {
+                        canWrite = (try? await remote.host.allowsProjectWriting(remote.projectID)) == true
+                    } else {
+                        canWrite = false
+                    }
+                    if !canWrite { allowEdits = false }
                 }
                 if let active = conversation?.runs.last(where: { !$0.status.isFinished }) {
                     run = active
@@ -651,9 +1020,12 @@ private struct ConversationView: View {
             }
             return
         }
-        let source = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "Review the attached screenshot." : draft
-        pending = BridgePrompt(source: source, imageJPEG: screenshot?.jpeg)
+        let question = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (screenshot?.context == nil ? "Review the attached screenshot." : "Review the attached PDF page.")
+            : draft
+        let source = screenshot?.context.map { "\($0)\n\n\(question)" } ?? question
+        pending = BridgePrompt(source: source, imageJPEG: screenshot?.jpeg, projectWrite: canWrite && allowEdits)
+        allowEdits = false
         draft = ""
         run = nil
         beginAttempt()
@@ -739,20 +1111,38 @@ private struct ConversationView: View {
         attempt += 1
     }
 
+    private func stop(_ run: BridgeRun) async {
+        guard let remote, !stopping else { return }
+        stopping = true
+        defer { stopping = false }
+        do {
+            try await remote.host.stopWriteRun(run.id, project: remote.projectID, chat: remote.chatID)
+            if followFailed { followRequest = RunFollow(id: run.id) }
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
     private func submit(_ prompt: BridgePrompt, on remote: Remote) async {
         defer { sending = false }
         do {
             let accepted = try await remote.send(prompt)
             try Task.checkCancellation()
-            guard accepted.requestId == prompt.requestId else { throw BridgeError.invalidResponse }
+            guard accepted.requestId == prompt.requestId,
+                  (accepted.projectWrite == true) == prompt.projectWrite else { throw BridgeError.invalidResponse }
             run = accepted
             pending = nil
             screenshot = nil
             followFailed = false
             followRequest = RunFollow(id: accepted.id)
-        } catch BridgeError.rejected(let code, let detail) where code == 400 || code == 409 {
+        } catch BridgeError.rejected(let code, let detail) where code == 400 || code == 409 ||
+            (prompt.projectWrite && (code == 403 || code == 404)) {
             if !Task.isCancelled {
-                draft = prompt.source
+                if let context = screenshot?.context, prompt.source.hasPrefix(context + "\n\n") {
+                    draft = String(prompt.source.dropFirst(context.count + 2))
+                } else {
+                    draft = prompt.source
+                }
                 pending = nil
                 error = BridgeError.rejected(code, detail).localizedDescription
             }
@@ -853,6 +1243,9 @@ private struct RunInspector: View {
     var body: some View {
         NavigationStack {
             List {
+                if run.projectWrite == true {
+                    LabeledContent("Permissions", value: "Edit project")
+                }
                 if let activity = run.activity {
                     Section("Run activity") {
                         if let usage = activity.usage {
