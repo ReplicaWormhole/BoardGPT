@@ -11,6 +11,8 @@ struct ChatTimeline: UIViewRepresentable {
         let focus: BridgeAnchor?
         let focusRequest: UUID
         let archivedMessage: BridgeMessage?
+        let activeMessageIDs: [String]
+        let inspectableMessageIDs: [String]
     }
 
     let snapshot: Snapshot
@@ -27,6 +29,7 @@ struct ChatTimeline: UIViewRepresentable {
     let onSource: (BridgeAnchor) -> Void
     let onRefresh: () async -> Void
     let onImage: (String) -> Void
+    let onRun: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -62,6 +65,7 @@ struct ChatTimeline: UIViewRepresentable {
         context.coordinator.onSource = onSource
         context.coordinator.onRefresh = onRefresh
         context.coordinator.onImage = onImage
+        context.coordinator.onRun = onRun
         context.coordinator.snapshot = snapshot
         context.coordinator.render(in: page.webView)
         context.coordinator.clearSelection(on: clearSelectionRequest, in: page.webView)
@@ -80,6 +84,7 @@ struct ChatTimeline: UIViewRepresentable {
         var onSource: ((BridgeAnchor) -> Void)?
         var onRefresh: (() async -> Void)?
         var onImage: ((String) -> Void)?
+        var onRun: ((String) -> Void)?
         private var ready = false
         private var rendered: Snapshot?
 
@@ -129,6 +134,8 @@ struct ChatTimeline: UIViewRepresentable {
             if let id = body["image"] as? String,
                snapshot.messages.contains(where: { $0.id == id && $0.imageId != nil }) {
                 onImage?(id)
+            } else if let id = body["run"] as? String, snapshot.inspectableMessageIDs.contains(id) {
+                onRun?(id)
             } else if !snapshot.canDiscuss {
                 return
             } else if body["viewSource"] as? Bool == true, let source = snapshot.source {

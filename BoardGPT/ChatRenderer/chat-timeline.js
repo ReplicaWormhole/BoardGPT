@@ -71,6 +71,7 @@
   function addMessage(message, archived, snapshot) {
     const article = document.createElement("article");
     article.dataset.role = message.role;
+    article.dataset.messageId = message.id;
     const bubble = document.createElement("div");
     bubble.className = "message";
     const author = document.createElement("div");
@@ -123,9 +124,14 @@
       open.className = "message-action";
       bubble.append(open);
     }
+    if (!archived && snapshot.inspectableMessageIDs.includes(message.id)) {
+      const inspect = button("Context used", () => post({ run: message.id }));
+      inspect.className = "message-action";
+      bubble.append(inspect);
+    }
     article.append(bubble);
     timeline.append(article);
-    if (!archived) entries.push({ message, rich });
+    if (!archived && !snapshot.activeMessageIDs.includes(message.id)) entries.push({ message, rich });
   }
 
   function reportSelection(selection) {
@@ -174,12 +180,38 @@
 
   window.addEventListener("resize", fitPage);
 
+  function updateStreamingMessage(snapshot, latest, previousLatest) {
+    if (!latest || latest.id !== previousLatest?.id || latest.source === previousLatest.source
+        || !snapshot.activeMessageIDs.includes(latest.id)
+        || latest.revisionId !== previousLatest.revisionId
+        || timeline.lastElementChild?.dataset.messageId !== latest.id
+        || snapshot.messages.length !== previous.messages.length) return false;
+    const { messages, ...settings } = snapshot;
+    const { messages: previousMessages, ...previousSettings } = previous;
+    if (JSON.stringify(settings) !== JSON.stringify(previousSettings)
+        || !messages.slice(0, -1).every((message, index) =>
+          JSON.stringify(message) === JSON.stringify(previousMessages[index]))) return false;
+    const body = timeline.lastElementChild.querySelector(".chat-rich");
+    if (!body) return false;
+    body.replaceWith(window.BoardGPTRichText.renderRichText(latest.source).root);
+    return true;
+  }
+
   window.renderTimeline = (snapshot, width) => {
     paperWidth = width;
     fitPage();
     const oldTop = window.scrollY;
     const nearBottom = document.documentElement.scrollHeight - window.innerHeight - oldTop < 80;
-    const latestMessageChanged = previous?.messages.at(-1)?.id !== snapshot.messages.at(-1)?.id;
+    const latest = snapshot.messages.at(-1);
+    const previousLatest = previous?.messages.at(-1);
+    const latestMessageChanged = latest?.id !== previousLatest?.id || latest?.source !== previousLatest?.source;
+    if (updateStreamingMessage(snapshot, latest, previousLatest)) {
+      previous = snapshot;
+      if (nearBottom && window.getSelection()?.isCollapsed !== false) {
+        window.scrollTo(0, document.documentElement.scrollHeight);
+      }
+      return;
+    }
     const anchored = snapshot.archivedMessage;
     const archived = anchored && !snapshot.messages.some(message => message.revisionId === anchored.revisionId) ? anchored : null;
     window.clearTimelineSelection();

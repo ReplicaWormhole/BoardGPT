@@ -12,6 +12,16 @@ BoardGPT is an iPad chat app for working through AI answers by hand. A conversat
 4. **Write on the conversation.** The live timeline is the base layer. A transparent ink canvas spans the whole scrollable page, including the text, margins, and space between replies. Draw mode routes Pencil to the pen or eraser and lets a finger scroll the same page. Ink stays visible in reading mode, where users can select text and open discussions. The toolbar offers pen, pencil, highlighter, and eraser, with round, pressure-sensitive, and fountain pen tips. It offers five stroke sizes, color swatches, a custom color picker, and undo. BoardGPT remembers the chosen tools across chats. Each conversation and nested discussion opens its own canvas.
 5. **Share ink with the AI.** Add an image using the composer's **+**. The first version accepts a screenshot from the iPad's image picker. The composer previews what will be sent and lets you remove it. An attached screenshot remains as sent even if you edit the ink afterward.
 
+## Main chats and discussion layers
+
+A project opens to its main chats. Tap a main chat to read it. Use its discussion button or long-press the row to reveal immediate children. Open deeper layers from a child row. A discussion remains a separate conversation with its own draft state, runs, and canvas. Inside a chat, selection creates or reopens a linked discussion, and **View source** jumps back to the anchored passage.
+
+## Live replies and saved inputs
+
+ResOS receives incremental output from Codex and saves the answer as it arrives. BoardGPT subscribes to the active run and can reconnect to its saved state by ID. The run panel can include tool activity, token counts, and a reasoning summary when Codex sends those events. A reply's **Context used** action shows the saved input for that particular run, its source passages, history, attachment indicator, and input budget. The panel distinguishes the bridge's text budget in bytes from the Codex runtime's usage in tokens.
+
+The ThinkPad stores chat turns, run records, selected source passages, and sent screenshots. The iPad stores editable ink and drawing preferences. Draft text, a picked image before sending, and the connected session are held in memory in this version.
+
 ## Where projects live
 
 Pick a home when creating a project. Its chats, side discussions, ink, and attachments share that home. Both clients display the project's home and whether their latest changes have synced.

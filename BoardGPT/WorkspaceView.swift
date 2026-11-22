@@ -124,15 +124,38 @@ private struct ChatsView: View {
     let project: BridgeProject
 
     @State private var chats: [BridgeChat] = []
+    @State private var expanded: Set<String> = []
     @State private var loaded = false
     @State private var error: String?
 
     var body: some View {
-        List(chats) { chat in
-            NavigationLink(chat.title) {
-                ConversationView(host: host, projectID: project.id, chatID: chat.id)
+        List(visibleChats, id: \.chat.id) { row in
+            let chat = row.chat
+            HStack {
+                NavigationLink(chat.title) {
+                    ConversationView(host: host, projectID: project.id, chatID: chat.id)
+                }
+                .accessibilityIdentifier("chat-" + chat.id)
+                .contextMenu {
+                    if row.hasChildren {
+                        Button(expanded.contains(chat.id) ? "Hide discussions" : "Show discussions") {
+                            toggleDiscussions(of: chat.id)
+                        }
+                    }
+                }
+                if row.hasChildren {
+                    Button {
+                        toggleDiscussions(of: chat.id)
+                    } label: {
+                        Image(systemName: expanded.contains(chat.id) ? "chevron.down" : "list.bullet.indent")
+                            .frame(width: 40, height: 34)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(expanded.contains(chat.id) ? "Hide discussions" : "Show discussions")
+                    .accessibilityIdentifier("discussion-tree-" + chat.id)
+                }
             }
-            .accessibilityIdentifier("chat-" + chat.id)
+            .padding(.leading, CGFloat(min(row.depth, 5)) * 18)
         }
         .navigationTitle(project.name)
         .overlay {
@@ -146,6 +169,27 @@ private struct ChatsView: View {
         }
         .task { await load() }
         .refreshable { await load() }
+    }
+
+    private struct ChatRow {
+        let chat: BridgeChat
+        let depth: Int
+        let hasChildren: Bool
+    }
+
+    private var visibleChats: [ChatRow] {
+        let children = Dictionary(grouping: chats, by: \.parentId)
+        func rows(for parent: String?, depth: Int) -> [ChatRow] {
+            (children[parent] ?? []).flatMap { chat in
+                let row = ChatRow(chat: chat, depth: depth, hasChildren: children[chat.id] != nil)
+                return expanded.contains(chat.id) ? [row] + rows(for: chat.id, depth: depth + 1) : [row]
+            }
+        }
+        return rows(for: nil, depth: 0)
+    }
+
+    private func toggleDiscussions(of id: String) {
+        if !expanded.insert(id).inserted { expanded.remove(id) }
     }
 
     private func load() async {
@@ -171,6 +215,11 @@ private struct ConversationView: View {
         case source(BridgeAnchor)
 
         var id: Self { self }
+    }
+
+    private struct RunFollow: Equatable {
+        let id: String
+        private let attempt = UUID()
     }
 
     private struct Remote {
@@ -204,6 +253,11 @@ private struct ConversationView: View {
     @State private var attempt = 0
     @State private var sending = false
     @State private var run: BridgeRun?
+    @State private var followRequest: RunFollow?
+    @State private var followFailed = false
+    @State private var inspectedRun: BridgeRun?
+    @State private var canStream = false
+    @State private var canInspectContext = false
     @State private var error: String?
     @State private var canDiscuss = false
     @State private var canAttach = false
@@ -271,7 +325,9 @@ private struct ConversationView: View {
                         source: conversation.source,
                         focus: focusSelection,
                         focusRequest: focusRequest,
-                        archivedMessage: archivedMessage
+                        archivedMessage: archivedMessage,
+                        activeMessageIDs: conversation.runs.filter { !$0.status.isFinished }.map(\.id),
+                        inspectableMessageIDs: canInspectContext ? conversation.runs.filter { $0.status.isFinished }.map(\.id) : []
                     ),
                     inkStore: ConversationInkStore(
                         namespace: inkNamespace, projectID: projectID, conversationID: chatID
@@ -287,7 +343,8 @@ private struct ConversationView: View {
                     clearSelectionRequest: clearSelectionRequest,
                     onSource: showSource,
                     onRefresh: load,
-                    onImage: { requestedImage = $0 }
+                    onImage: { requestedImage = $0 },
+                    onRun: { id in inspectedRun = conversation.runs.first { $0.id == id } }
                 )
                 .overlay(alignment: .bottom) {
                     if let passageToDiscuss, !inkEnabled, selectedPassage == nil {
@@ -335,7 +392,10 @@ private struct ConversationView: View {
         }
         .task { await load() }
         .task(id: attempt) {
-            if let pending, let remote { await waitForReply(to: pending, on: remote) }
+            if let pending, let remote { await submit(pending, on: remote) }
+        }
+        .task(id: followRequest) {
+            if let request = followRequest, let remote { await follow(request, on: remote) }
         }
         .task(id: selectedPassage) {
             if let selectedPassage { await startDiscussion(selectedPassage) }
@@ -359,6 +419,19 @@ private struct ConversationView: View {
         }
         .sheet(item: $openedScreenshot) { image in
             ScreenshotSheet(image: image.preview)
+        }
+        .sheet(item: $inspectedRun) { run in
+            if let remote {
+                RunInspector(
+                    run: Binding(
+                        get: { conversation?.runs.first { $0.id == run.id } ?? run },
+                        set: { _ in }
+                    ),
+                    loadContext: {
+                        try await remote.host.runContext(project: remote.projectID, chat: remote.chatID, run: run.id)
+                    }
+                )
+            }
         }
         .navigationDestination(item: $destination) { route in
             switch route {
@@ -479,7 +552,18 @@ private struct ConversationView: View {
                 }
             }
             if pending != nil && !sending {
-                Button("Resume checking") { beginAttempt() }
+                Button("Retry sending") { beginAttempt() }
+            }
+            if followFailed, let run {
+                Button("Reconnect to run") {
+                    followFailed = false
+                    error = nil
+                    followRequest = RunFollow(id: run.id)
+                }
+            }
+            if let run, !run.status.isFinished, canInspectContext {
+                Button("Run activity", systemImage: "waveform.path") { inspectedRun = run }
+                    .font(.caption)
             }
             if let screenshot {
                 HStack {
@@ -508,7 +592,7 @@ private struct ConversationView: View {
                     .accessibilityIdentifier("chat-composer")
                 Button("Send", action: send)
                     .buttonStyle(.borderedProminent)
-                    .disabled(conversation == nil || pending != nil || (
+                    .disabled(conversation == nil || pending != nil || run?.status.isFinished == false || (
                         screenshot == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ))
             }
@@ -526,6 +610,15 @@ private struct ConversationView: View {
                 if let features = try? await remote.host.features() {
                     canDiscuss = features.contains("discussions")
                     canAttach = features.contains("images")
+                    canStream = features.contains("runEvents")
+                    canInspectContext = features.contains("runContext")
+                }
+                if let active = conversation?.runs.last(where: { !$0.status.isFinished }) {
+                    run = active
+                    if followRequest?.id != active.id || followFailed {
+                        followFailed = false
+                        followRequest = RunFollow(id: active.id)
+                    }
                 }
                 #if DEBUG
                 if canAttach, conversation?.source != nil,
@@ -646,27 +739,17 @@ private struct ConversationView: View {
         attempt += 1
     }
 
-    private func waitForReply(to prompt: BridgePrompt, on remote: Remote) async {
+    private func submit(_ prompt: BridgePrompt, on remote: Remote) async {
         defer { sending = false }
         do {
             let accepted = try await remote.send(prompt)
+            try Task.checkCancellation()
             guard accepted.requestId == prompt.requestId else { throw BridgeError.invalidResponse }
             run = accepted
-            for index in 0..<90 {
-                if index > 0 { try await Task.sleep(for: .seconds(2)) }
-                let snapshot = try await remote.load()
-                try Task.checkCancellation()
-                conversation = snapshot
-                if let updated = snapshot.runs.first(where: { $0.id == accepted.id }) {
-                    run = updated
-                    if updated.status.isFinished {
-                        pending = nil
-                        screenshot = nil
-                        return
-                    }
-                }
-            }
-            throw BridgeError.disconnected
+            pending = nil
+            screenshot = nil
+            followFailed = false
+            followRequest = RunFollow(id: accepted.id)
         } catch BridgeError.rejected(let code, let detail) where code == 400 || code == 409 {
             if !Task.isCancelled {
                 draft = prompt.source
@@ -675,6 +758,161 @@ private struct ConversationView: View {
             }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    private func refreshRun(_ id: String, on remote: Remote) async throws -> BridgeRun {
+        let snapshot = try await remote.load()
+        try Task.checkCancellation()
+        guard let saved = snapshot.runs.first(where: { $0.id == id }) else { throw BridgeError.invalidResponse }
+        conversation = snapshot
+        run = saved
+        return saved
+    }
+
+    private func follow(_ request: RunFollow, on remote: Remote) async {
+        do {
+            for retry in 0..<3 {
+                if retry > 0 { try await Task.sleep(for: .seconds(retry)) }
+                do {
+                    if try await refreshRun(request.id, on: remote).status.isFinished { break }
+                    if canStream {
+                        await stream(request.id, on: remote)
+                    }
+                    if try await refreshRun(request.id, on: remote).status.isFinished { break }
+                    if !canStream {
+                        for _ in 0..<90 {
+                            try await Task.sleep(for: .seconds(2))
+                            if try await refreshRun(request.id, on: remote).status.isFinished { break }
+                        }
+                        if run?.status.isFinished == true { break }
+                    }
+                    throw BridgeError.disconnected
+                } catch {
+                    if Task.isCancelled || retry == 2 { throw error }
+                }
+            }
+            try Task.checkCancellation()
+            followFailed = false
+            followRequest = nil
+        } catch {
+            if !Task.isCancelled {
+                followFailed = true
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func stream(_ id: String, on remote: Remote) async {
+        var answer = ""
+        do {
+            try await remote.host.streamRun(project: remote.projectID, chat: remote.chatID, run: id) { event in
+                guard !Task.isCancelled, var snapshot = conversation else { return }
+                answer = event.reset ? event.text : answer + event.text
+                if let index = snapshot.runs.firstIndex(where: { $0.id == id }) {
+                    snapshot.runs[index] = event.run
+                }
+                if !answer.isEmpty {
+                    if let index = snapshot.messages.firstIndex(where: { $0.id == id }) {
+                        if !event.text.isEmpty || event.reset {
+                            let message = snapshot.messages[index]
+                            snapshot.messages[index] = BridgeMessage(
+                                id: message.id, revisionId: message.revisionId, role: .assistant, source: answer
+                            )
+                        }
+                    } else {
+                        let questionIndex = snapshot.messages.firstIndex { $0.id == event.questionId }
+                        let nextQuestionIndex = questionIndex.flatMap { index in
+                            snapshot.messages[(index + 1)...].firstIndex { $0.role == .user }
+                        }
+                        snapshot.messages.insert(
+                            BridgeMessage(id: id, revisionId: id, role: .assistant, source: answer),
+                            at: nextQuestionIndex ?? snapshot.messages.endIndex
+                        )
+                    }
+                }
+                conversation = snapshot
+                run = event.run
+            }
+        } catch BridgeError.rejected(404, _) {
+            canStream = false
+        } catch {
+            // Reconcile with the saved run before subscribing again.
+        }
+    }
+
+}
+
+private struct RunInspector: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var run: BridgeRun
+    let loadContext: () async throws -> BridgeRunContext
+    @State private var context: BridgeRunContext?
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let activity = run.activity {
+                    Section("Run activity") {
+                        if let usage = activity.usage {
+                            LabeledContent("Input tokens", value: usage.input.formatted())
+                            LabeledContent("Output tokens", value: usage.output.formatted())
+                            LabeledContent("Reasoning tokens", value: usage.reasoning.formatted())
+                        }
+                        if let steps = activity.steps {
+                            ForEach(Array(steps.enumerated()), id: \.offset) { _, step in Text(step) }
+                        }
+                        if let summary = activity.summary, !summary.isEmpty {
+                            DisclosureGroup("Reasoning summary") {
+                                Text(summary).textSelection(.enabled)
+                            }
+                        }
+                    }
+                } else if !run.status.isFinished {
+                    Section("Run activity") {
+                        ProgressView(run.status == .queued ? "Queued on Linux" : "Running on Linux")
+                    }
+                }
+                if let context {
+                    Section("Context used") {
+                        if let model = context.model { LabeledContent("Model", value: model) }
+                        LabeledContent("Text budget", value: "\(context.usedBytes.formatted()) / \(context.limitBytes.formatted()) bytes")
+                        LabeledContent("Earlier history entries omitted", value: context.omittedCount.formatted())
+                        if context.hasImage { Label("Image attached to this turn", systemImage: "photo") }
+                        ForEach(Array(context.entries.enumerated()), id: \.offset) { index, entry in
+                            DisclosureGroup(entry.quote == nil ? "History entry \(index + 1)" : "Source passage") {
+                                if let quote = entry.quote { Text(quote).italic() }
+                                if !entry.question.isEmpty { Text(entry.question) }
+                                if let answer = entry.answer { Text(answer) }
+                            }
+                            .textSelection(.enabled)
+                        }
+                        DisclosureGroup("Prepared text input") {
+                            Text(context.input)
+                                .font(.footnote.monospaced())
+                                .textSelection(.enabled)
+                        }
+                    }
+                } else if let error {
+                    Text(error).foregroundStyle(.secondary)
+                } else {
+                    ProgressView("Loading context")
+                }
+            }
+            .navigationTitle("Run details")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        .task(id: run.status.isFinished) {
+            do {
+                context = try await loadContext()
+                error = nil
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
         }
     }
 }

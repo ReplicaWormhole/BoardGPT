@@ -281,6 +281,57 @@ final class BoardGPTUITests: XCTestCase {
     }
 
     @MainActor
+    func testLiveRunStreamsFromDiscussionTree() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let projectID = environment["BOARDGPT_SMOKE_PROJECT"],
+              let parentID = environment["BOARDGPT_SMOKE_CHAT"],
+              let childID = environment["BOARDGPT_SMOKE_DISCUSSION"] else {
+            throw XCTSkip("A live project with a saved discussion is required.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-live-smoke")
+        app.launch()
+
+        let project = app.buttons["project-" + projectID]
+        XCTAssertTrue(project.waitForExistence(timeout: 15))
+        project.tap()
+        let child = app.buttons["chat-" + childID]
+        let tree = app.buttons["discussion-tree-" + parentID]
+        XCTAssertTrue(tree.waitForExistence(timeout: 12))
+        XCTAssertFalse(child.exists)
+        tree.tap()
+        XCTAssertTrue(child.waitForExistence(timeout: 8))
+        child.tap()
+        XCTAssertTrue(app.webViews.buttons["View source"].waitForExistence(timeout: 8))
+
+        let contextButtons = app.webViews.buttons.matching(NSPredicate(format: "label == %@", "Context used"))
+        let earlierRuns = contextButtons.count
+        let tag = "Stream " + UUID().uuidString.prefix(6)
+        let composer = app.descendants(matching: .any)["chat-composer"].firstMatch
+        composer.tap()
+        composer.typeText("Write 60 numbered lines. Begin each line with \(tag) followed by its line number, then a sentence about reproducible research. Start immediately. No tools needed.")
+        app.buttons["Send"].tap()
+
+        let streamedText = app.webViews.staticTexts.matching(
+            NSPredicate(format: "label MATCHES %@", "(?s).*" + tag + " [0-9]+.*")
+        ).firstMatch
+        XCTAssertTrue(streamedText.waitForExistence(timeout: 45))
+        XCTAssertTrue(app.buttons["Run activity"].exists, "The first line should arrive while the run is active.")
+
+        let isSaved = NSPredicate { _, _ in contextButtons.count > earlierRuns }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: isSaved, object: nil)], timeout: 65), .completed)
+        let savedContext = contextButtons.allElementsBoundByIndex.last
+        XCTAssertTrue(savedContext?.exists == true)
+        savedContext?.tap()
+        XCTAssertTrue(app.navigationBars["Run details"].waitForExistence(timeout: 8))
+        let budget = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Text budget")
+        ).firstMatch
+        XCTAssertTrue(budget.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Source passage"].exists || app.staticTexts["Source passage"].exists)
+    }
+
+    @MainActor
     func testLiveResOSScreenshotInDiscussion() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let projectID = environment["BOARDGPT_SMOKE_PROJECT"],
@@ -296,6 +347,10 @@ final class BoardGPTUITests: XCTestCase {
         XCTAssertTrue(project.waitForExistence(timeout: 15))
         project.tap()
         let discussion = app.buttons["chat-" + chatID]
+        if let parentID = environment["BOARDGPT_SMOKE_CHAT"] {
+            let tree = app.buttons["discussion-tree-" + parentID]
+            if tree.waitForExistence(timeout: 5) { tree.tap() }
+        }
         XCTAssertTrue(discussion.waitForExistence(timeout: 10))
         discussion.tap()
         XCTAssertTrue(app.webViews.buttons["View source"].waitForExistence(timeout: 12))

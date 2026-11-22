@@ -48,3 +48,11 @@ Only the explicitly attached image is included as image input for the run. Board
 1. Start the bridge against a disposable project and run the existing demo runtime. Confirm the iPad can read a conversation and post a text question.
 2. Replay the same POST with the same request ID. Confirm the question and attempt appear once in ResOS, including after restart.
 3. Switch to the host's ChatGPT-backed Codex runtime. Send a simple read-only question on the iPad and verify the same answer appears in the originating conversation on both devices.
+
+## Live runs and context inspection
+
+Hosts advertise `runEvents`, `runContext`, and `chatTree` when these additions are available. The conversation list includes `parentId` for discussions. Top-level chats omit it. Existing clients can still use the flat list, and BoardGPT can still poll an older bridge.
+
+`GET /v1/projects/{projectId}/conversations/{conversationId}/runs/{runId}/events` returns Server-Sent Events. Each update contains `run`, `questionId`, `text`, and `reset`. A new connection starts with the saved answer (`reset: true`). Later updates append text unless a reset is required. A terminal update closes the stream. BoardGPT checks the authoritative conversation snapshot after completion or interruption and reconnects to the same run ID. The bridge sends periodic heartbeats while a run is idle.
+
+The sibling `/context` endpoint returns the run's saved text input, included history and source quotes, text budget, omitted history count, and whether an image was attached. It uses the saved run record even if a message was edited later. A run can also save token counts, a bounded reasoning summary, and recent activity labels when Codex supplies those events. The bridge scopes both endpoints to the same authorized project and conversation as the run.

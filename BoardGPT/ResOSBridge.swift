@@ -8,13 +8,14 @@ struct BridgeProject: Decodable, Hashable, Identifiable {
 struct BridgeChat: Decodable, Hashable, Identifiable {
     let id: String
     let title: String
+    let parentId: String?
 }
 
 struct BridgeConversation: Decodable {
     let id: String
     let title: String
     var messages: [BridgeMessage]
-    let runs: [BridgeRun]
+    var runs: [BridgeRun]
     var source: BridgeAnchor?
     var discussions: [BridgeDiscussion]?
 
@@ -63,7 +64,7 @@ struct BridgeDiscussion: Codable, Equatable, Identifiable {
     let source: BridgeAnchor
 }
 
-struct BridgeRun: Decodable {
+struct BridgeRun: Decodable, Identifiable {
     enum Status: String, Decodable {
         case queued, running, complete, interrupted, failed
 
@@ -79,6 +80,42 @@ struct BridgeRun: Decodable {
     let requestId: String
     let status: Status
     let error: String?
+    let activity: BridgeRunActivity?
+}
+
+struct BridgeRunActivity: Decodable {
+    struct Usage: Decodable {
+        let input: Int
+        let output: Int
+        let reasoning: Int
+    }
+
+    let steps: [String]?
+    let summary: String?
+    let usage: Usage?
+}
+
+struct BridgeRunEvent: Decodable {
+    let run: BridgeRun
+    let questionId: String
+    let reset: Bool
+    let text: String
+}
+
+struct BridgeRunContext: Decodable {
+    struct Entry: Decodable {
+        let question: String
+        let answer: String?
+        let quote: String?
+    }
+
+    let entries: [Entry]
+    let input: String
+    let usedBytes: Int
+    let limitBytes: Int
+    let omittedCount: Int
+    let hasImage: Bool
+    let model: String?
 }
 
 struct BridgePrompt: Encodable {
@@ -172,6 +209,34 @@ struct ResOSBridge {
         return try await load(["v1", "projects", project, "conversations", chat, "runs"], body: body)
     }
 
+    func runContext(project: String, chat: String, run: String) async throws -> BridgeRunContext {
+        try await load(["v1", "projects", project, "conversations", chat, "runs", run, "context"])
+    }
+
+    func streamRun(
+        project: String, chat: String, run id: String,
+        onEvent: @MainActor (BridgeRunEvent) -> Void
+    ) async throws {
+        let request = try makeRequest(
+            ["v1", "projects", project, "conversations", chat, "runs", id, "events"],
+            accept: "text/event-stream"
+        )
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw BridgeError.invalidResponse }
+        guard http.statusCode == 200 else { throw BridgeError.rejected(http.statusCode, nil) }
+        guard http.mimeType == "text/event-stream" else { throw BridgeError.invalidResponse }
+        let decoder = JSONDecoder()
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard line.hasPrefix("data: ") else { continue }
+            let event = try decoder.decode(BridgeRunEvent.self, from: Data(line.dropFirst(6).utf8))
+            guard event.run.id == id else { throw BridgeError.invalidResponse }
+            await onEvent(event)
+            if event.run.status.isFinished { return }
+        }
+        throw BridgeError.disconnected
+    }
+
     func image(project: String, chat: String, message: String) async throws -> Data {
         let (data, response) = try await request([
             "v1", "projects", project, "conversations", chat, "messages", message, "image"
@@ -190,6 +255,19 @@ struct ResOSBridge {
     private func request(
         _ path: [String], body: Data? = nil, accept: String = "application/json"
     ) async throws -> (Data, HTTPURLResponse) {
+        let request = try makeRequest(path, body: body, accept: accept)
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw BridgeError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            let detail = try? JSONDecoder().decode(ErrorBody.self, from: data)
+            throw BridgeError.rejected(http.statusCode, detail?.error)
+        }
+        return (data, http)
+    }
+
+    private func makeRequest(
+        _ path: [String], body: Data? = nil, accept: String
+    ) throws -> URLRequest {
         guard path.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy(Self.isPathByte) }) else {
             throw BridgeError.invalidResponse
         }
@@ -202,13 +280,7 @@ struct ResOSBridge {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw BridgeError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            let detail = try? JSONDecoder().decode(ErrorBody.self, from: data)
-            throw BridgeError.rejected(http.statusCode, detail?.error)
-        }
-        return (data, http)
+        return request
     }
 
     private static func isPathByte(_ byte: UInt8) -> Bool {
