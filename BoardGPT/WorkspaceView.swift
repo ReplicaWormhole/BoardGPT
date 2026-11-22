@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import UniformTypeIdentifiers
 
 struct WorkspaceView: View {
     @AppStorage("resOSOrigin") private var origin = ""
@@ -541,6 +542,7 @@ struct ConversationView: View {
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
     @State private var pending: BridgePrompt?
+    @State private var submittedDraft = ""
     @State private var attempt = 0
     @State private var sending = false
     @State private var run: BridgeRun?
@@ -555,6 +557,12 @@ struct ConversationView: View {
     @State private var error: String?
     @State private var canDiscuss = false
     @State private var canAttach = false
+    @State private var canSelectModel = false
+    @State private var showingRunSettings = false
+    @State private var models: [BridgeModel]?
+    @State private var modelError: String?
+    @State private var selectedModel: String?
+    @State private var selectedEffort: String?
     @State private var destination: Destination?
     @State private var passageToDiscuss: BridgeSelection?
     @State private var selectedPassage: BridgeSelection?
@@ -563,6 +571,10 @@ struct ConversationView: View {
     @State private var focusRequest = UUID()
     @State private var archivedMessage: BridgeMessage?
     @State private var selectedPhoto: PhotosPickerItem?
+    @State private var pickingPhoto = false
+    @State private var pickingFile = false
+    @State private var selectedFile: URL?
+    @State private var document: ComposerDocument?
     @State private var screenshot: Screenshot?
     @State private var openedScreenshot: Screenshot?
     @State private var requestedImage: String?
@@ -575,6 +587,10 @@ struct ConversationView: View {
     @AppStorage("chatInkTip") private var inkTip = ChatInkTip.variable
     @AppStorage("chatInkSize") private var inkSize = ChatInkSize.medium
     @AppStorage("chatInkOpacity") private var inkOpacity = 1.0
+    @AppStorage("chatEraserMode") private var eraserMode = ChatEraserMode.whole
+    @AppStorage("chatEraserSize") private var eraserSize = ChatEraserSize.medium
+    @AppStorage("chatPaperPattern") private var paperPattern = ChatPaperPattern.plain
+    @AppStorage("chatPaperSpacing") private var paperSpacing = 32.0
     @AppStorage("chatInkColor") private var inkColor = ChatInkStyle.automaticColor
     @State private var fingerInk = false
     @State private var undoInkRequest = UUID()
@@ -596,6 +612,17 @@ struct ConversationView: View {
     private var pdfLibrary: PDFMarkupLibrary? {
         guard let host, let projectID else { return nil }
         return PDFMarkupLibrary(namespace: host.inkOrigin, projectID: projectID)
+    }
+
+    private var paperStyle: ChatPaperStyle {
+        ChatPaperStyle(pattern: paperPattern, spacing: paperSpacing)
+    }
+
+    private var paperSettings: Binding<ChatPaperStyle> {
+        Binding(get: { paperStyle }, set: {
+            if paperPattern != $0.pattern { paperPattern = $0.pattern }
+            if paperSpacing != $0.spacing { paperSpacing = $0.spacing }
+        })
     }
 
     init(sample: SampleNotebook, chatID: String, focus: BridgeAnchor? = nil, revealInParent: ((BridgeAnchor) -> Void)? = nil) {
@@ -636,8 +663,10 @@ struct ConversationView: View {
                     inkStore: ConversationInkStore(
                         namespace: inkNamespace, projectID: projectID, conversationID: chatID
                     ),
+                    paper: paperStyle,
                     inkEnabled: inkEnabled,
-                    inkStyle: ChatInkStyle(tool: inkTool, tip: inkTip, size: inkSize, color: inkColor, opacity: inkOpacity),
+                    inkStyle: ChatInkStyle(tool: inkTool, tip: inkTip, size: inkSize, color: inkColor,
+                                           opacity: inkOpacity, eraserMode: eraserMode, eraserSize: eraserSize),
                     fingerInk: fingerInk,
                     undoInkRequest: undoInkRequest,
                     onInkUndoAvailability: { canUndoInk = $0 },
@@ -655,6 +684,15 @@ struct ConversationView: View {
                     if let passageToDiscuss, !inkEnabled, selectedPassage == nil {
                         discussionActions(for: passageToDiscuss)
                             .padding(.bottom, 8)
+                    }
+                }
+                .overlay {
+                    if inkEnabled {
+                        ChatInkToolbar(
+                            tool: $inkTool, tip: $inkTip, size: $inkSize, color: $inkColor, opacity: $inkOpacity,
+                            fingerInk: $fingerInk, eraserMode: $eraserMode, eraserSize: $eraserSize,
+                            canUndo: canUndoInk, onUndo: { undoInkRequest = UUID() }, paper: paperSettings
+                        )
                     }
                 }
             } else if error == nil {
@@ -688,14 +726,6 @@ struct ConversationView: View {
                 .disabled(conversation == nil)
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if inkEnabled {
-                ChatInkToolbar(
-                    tool: $inkTool, tip: $inkTip, size: $inkSize, color: $inkColor, opacity: $inkOpacity, fingerInk: $fingerInk,
-                    canUndo: canUndoInk, onUndo: { undoInkRequest = UUID() }
-                )
-            }
-        }
         .safeAreaInset(edge: .bottom) {
             composer
         }
@@ -711,6 +741,14 @@ struct ConversationView: View {
         }
         .task(id: focusRequest) { await fetchArchivedSource() }
         .task(id: selectedPhoto) { await importScreenshot() }
+        .task(id: selectedFile) { await importFile() }
+        .photosPicker(isPresented: $pickingPhoto, selection: $selectedPhoto, matching: .images)
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.image, .pdf, .plainText, .sourceCode, .json]) { result in
+            switch result {
+            case .success(let url): selectedFile = url
+            case .failure(let error): self.error = error.localizedDescription
+            }
+        }
         .task(id: requestedImage) { await openScreenshot() }
         .onChange(of: inkEnabled) { _, enabled in
             if enabled {
@@ -842,6 +880,30 @@ struct ConversationView: View {
         }
     }
 
+    private func importFile() async {
+        guard let selectedFile else { return }
+        do {
+            let file = try await Task.detached(priority: .userInitiated) {
+                try ComposerDocument.read(selectedFile)
+            }.value
+            try Task.checkCancellation()
+            switch file {
+            case .image(let data, let name):
+                guard canAttach else { throw Screenshot.ImportError.unsupported }
+                screenshot = try Screenshot.prepare(data, context: name)
+            case .document(let document):
+                self.document = document
+            }
+            error = nil
+            self.selectedFile = nil
+        } catch {
+            if !Task.isCancelled {
+                self.error = error.localizedDescription
+                self.selectedFile = nil
+            }
+        }
+    }
+
     private func openScreenshot() async {
         guard let requestedImage, let remote else { return }
         do {
@@ -898,30 +960,54 @@ struct ConversationView: View {
                 }
                 .font(.caption)
             }
-            if let screenshot {
-                HStack {
-                    Image(uiImage: screenshot.preview)
-                        .resizable().scaledToFit().frame(width: 68, height: 52)
-                        .accessibilityLabel("Screenshot preview")
-                    Text(screenshot.context ?? "Screenshot").lineLimit(2)
-                    Button("Remove", systemImage: "xmark.circle") { self.screenshot = nil }
-                        .labelStyle(.iconOnly)
-                        .disabled(pending != nil)
-                }
-            }
             VStack(alignment: .leading, spacing: 8) {
+                if screenshot != nil || document != nil {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            if let screenshot {
+                                attachmentChip(screenshot.context ?? "Screenshot", remove: { self.screenshot = nil }) {
+                                    Image(uiImage: screenshot.preview)
+                                        .resizable().scaledToFit().frame(width: 36, height: 30)
+                                        .accessibilityLabel("Screenshot preview")
+                                }
+                            }
+                            if let document {
+                                attachmentChip(document.name, detail: document.isExcerpt ? "Text excerpt" : "Text",
+                                               remove: { self.document = nil }) {
+                                    Image(systemName: "doc.text")
+                                }
+                            }
+                        }
+                    }
+                    .scrollIndicators(.hidden)
+                }
                 TextField("Message", text: $draft, axis: .vertical)
                     .focused($composerFocused)
                     .lineLimit(1...5)
                     .disabled(pending != nil)
                     .accessibilityIdentifier("chat-composer")
-                HStack(spacing: 12) {
-                    if canAttach {
-                        PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                            Label("Add screenshot", systemImage: "plus.circle")
+                if selectedFile != nil || selectedPhoto != nil {
+                    ProgressView("Preparing attachment").font(.caption)
+                }
+                if preparedSource.utf16.count > ComposerDocument.promptLimit {
+                    Text("Shorten the message or remove the file excerpt.").font(.caption).foregroundStyle(.red)
+                }
+                HStack(spacing: 8) {
+                    if remote != nil {
+                        Menu {
+                            if canAttach {
+                                Button("Photos", systemImage: "photo") { pickingPhoto = true }
+                            }
+                            Button("Files", systemImage: "folder") { pickingFile = true }
+                        } label: {
+                            Label("Attach", systemImage: "paperclip")
                                 .labelStyle(.iconOnly)
+                                .frame(width: 40, height: 40)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                                .contentShape(Rectangle())
                         }
-                        .disabled(pending != nil)
+                        .accessibilityIdentifier("composer-attach")
+                        .disabled(pending != nil || selectedFile != nil || selectedPhoto != nil)
                     }
                     if canWrite || pending?.projectWrite == true {
                         Menu {
@@ -936,7 +1022,25 @@ struct ConversationView: View {
                         .accessibilityIdentifier("run-permissions")
                         .disabled(pending != nil || run?.status.isFinished == false)
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
+                    if canSelectModel {
+                        Button {
+                            showingRunSettings = true
+                        } label: {
+                            Label(activeModel?.label ?? "Model", systemImage: "slider.horizontal.3")
+                                .font(.subheadline)
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                                .frame(minHeight: 40)
+                                .background(.quaternary, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("composer-run-settings")
+                        .disabled(pending != nil)
+                        .popover(isPresented: $showingRunSettings) {
+                            runSettingsPicker.presentationCompactAdaptation(.popover)
+                        }
+                    }
                     Button("Send", systemImage: "arrow.up", action: send)
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderedProminent)
@@ -944,14 +1048,15 @@ struct ConversationView: View {
                         .disabled(
                             conversation == nil || pending != nil || run?.status.isFinished == false
                                 || (screenshot != nil && !canAttach && remote != nil)
-                                || (screenshot == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                || selectedFile != nil || selectedPhoto != nil || preparedSource.isEmpty
+                                || preparedSource.utf16.count > ComposerDocument.promptLimit
                         )
                 }
             }
             .padding(12)
-            .background(.background, in: RoundedRectangle(cornerRadius: 18))
+            .background(.background, in: RoundedRectangle(cornerRadius: 22))
             .overlay {
-                RoundedRectangle(cornerRadius: 18)
+                RoundedRectangle(cornerRadius: 22)
                     .strokeBorder(.quaternary)
                     .allowsHitTesting(false)
             }
@@ -960,6 +1065,84 @@ struct ConversationView: View {
         .frame(maxWidth: 760)
         .frame(maxWidth: .infinity)
         .background(.regularMaterial)
+    }
+
+    private func attachmentChip<Icon: View>(_ title: String, detail: String? = nil, remove: @escaping () -> Void,
+                                            @ViewBuilder icon: () -> Icon) -> some View {
+        HStack(spacing: 7) {
+            icon()
+            VStack(alignment: .leading) {
+                Text(title).lineLimit(1)
+                if let detail { Text(detail).font(.caption2).foregroundStyle(.secondary) }
+            }
+            Button("Remove \(title)", systemImage: "xmark.circle.fill", action: remove)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .disabled(pending != nil)
+        }
+        .font(.caption)
+        .padding(7)
+        .frame(maxWidth: 240)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var activeModel: BridgeModel? { models?.first { $0.id == selectedModel } }
+
+    private var runSettingsPicker: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Run settings").font(.headline)
+                Spacer()
+                Button("Done") { showingRunSettings = false }
+            }
+            if let models {
+                Picker("Model", selection: $selectedModel) {
+                    Text("ResOS default").tag(nil as String?)
+                    ForEach(models) { model in Text(model.label).tag(Optional(model.id)) }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("composer-model")
+                if let activeModel, !activeModel.efforts.isEmpty {
+                    Picker("Thinking", selection: $selectedEffort) {
+                        Text(activeModel.defaultEffort?.capitalized ?? "Default").tag(nil as String?)
+                        ForEach(activeModel.efforts, id: \.self) { effort in
+                            Text(effort.capitalized).tag(Optional(effort))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("composer-thinking")
+                }
+            } else if let modelError {
+                Text(modelError).font(.caption)
+                Button("Retry") { Task { await loadModels() } }
+            } else {
+                ProgressView("Loading models")
+            }
+        }
+        .padding(16)
+        .frame(width: 270)
+        .task { if models == nil { await loadModels() } }
+        .onChange(of: selectedModel) { _, _ in selectedEffort = nil }
+    }
+
+    private func loadModels() async {
+        guard let remote else { return }
+        modelError = nil
+        do {
+            models = try await remote.host.models(project: remote.projectID)
+        } catch {
+            if !Task.isCancelled { modelError = error.localizedDescription }
+        }
+    }
+
+    private var preparedSource: String {
+        let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : draft
+        let context = [screenshot?.context, document?.context].compactMap { $0 }
+        var question = message
+        if question.isEmpty && (screenshot != nil || document != nil) {
+            question = "Review the attached material."
+        }
+        return ([question] + context).joined(separator: "\n\n")
     }
 
     private func load() async {
@@ -973,6 +1156,7 @@ struct ConversationView: View {
                 if let features = try? await remote.host.features() {
                     canDiscuss = features.contains("discussions")
                     canAttach = features.contains("images")
+                    canSelectModel = features.contains("runModelSettings")
                     canStream = features.contains("runEvents")
                     canInspectContext = features.contains("runContext")
                     if features.contains("projectWriteRuns") {
@@ -1011,6 +1195,9 @@ struct ConversationView: View {
     }
 
     private func send() {
+        let source = preparedSource
+        guard !source.isEmpty, source.utf16.count <= ComposerDocument.promptLimit,
+              selectedPhoto == nil, selectedFile == nil else { return }
         if let sample {
             do {
                 conversation = try sample.reply(to: draft, in: chatID)
@@ -1020,11 +1207,11 @@ struct ConversationView: View {
             }
             return
         }
-        let question = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (screenshot?.context == nil ? "Review the attached screenshot." : "Review the attached PDF page.")
-            : draft
-        let source = screenshot?.context.map { "\($0)\n\n\(question)" } ?? question
-        pending = BridgePrompt(source: source, imageJPEG: screenshot?.jpeg, projectWrite: canWrite && allowEdits)
+        submittedDraft = draft
+        let model = canSelectModel ? activeModel : nil
+        let effort = selectedEffort.flatMap { model?.efforts.contains($0) == true ? $0 : nil }
+        pending = BridgePrompt(source: source, imageJPEG: screenshot?.jpeg, projectWrite: canWrite && allowEdits,
+                               model: model?.id, effort: effort)
         allowEdits = false
         draft = ""
         run = nil
@@ -1133,16 +1320,15 @@ struct ConversationView: View {
             run = accepted
             pending = nil
             screenshot = nil
+            document = nil
+            submittedDraft = ""
             followFailed = false
             followRequest = RunFollow(id: accepted.id)
         } catch BridgeError.rejected(let code, let detail) where code == 400 || code == 409 ||
             (prompt.projectWrite && (code == 403 || code == 404)) {
             if !Task.isCancelled {
-                if let context = screenshot?.context, prompt.source.hasPrefix(context + "\n\n") {
-                    draft = String(prompt.source.dropFirst(context.count + 2))
-                } else {
-                    draft = prompt.source
-                }
+                draft = submittedDraft
+                submittedDraft = ""
                 pending = nil
                 error = BridgeError.rejected(code, detail).localizedDescription
             }

@@ -136,13 +136,23 @@ struct BridgeRunContext: Decodable {
     let model: String?
 }
 
+struct BridgeModel: Decodable, Identifiable {
+    let id: String
+    let label: String
+    let efforts: [String]
+    let defaultEffort: String?
+    let isDefault: Bool
+}
+
 struct BridgePrompt: Encodable {
-    private enum CodingKeys: String, CodingKey { case requestId, source, imageJPEG }
+    private enum CodingKeys: String, CodingKey { case requestId, source, imageJPEG, model, effort }
 
     let requestId = UUID().uuidString.lowercased()
     let source: String
     var imageJPEG: Data?
     var projectWrite = false
+    var model: String?
+    var effort: String?
 }
 
 enum BridgeError: LocalizedError {
@@ -259,6 +269,12 @@ struct ResOSBridge {
         let data = try file.read(upToCount: PDFMarkupLibrary.maxBytes + 1) ?? Data()
         guard data.count <= PDFMarkupLibrary.maxBytes else { throw PDFMarkupError.tooLarge }
         return data
+    }
+
+    func models(project: String) async throws -> [BridgeModel] {
+        struct Catalog: Decodable { let models: [BridgeModel] }
+        let catalog: Catalog = try await load(["v1", "projects", project, "models"])
+        return catalog.models
     }
 
     func conversation(project: String, chat: String) async throws -> BridgeConversation {

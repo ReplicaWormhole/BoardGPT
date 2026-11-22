@@ -45,6 +45,10 @@ In the ResOS adapter, project IDs and names come from the project registry. Flat
 
 POST accepts `{"requestId":"ios-generated-uuid","source":"Question text"}`. Accepting a request creates the user message and a durable run in ResOS. Use existing notebook and job storage. Bind the run to the selected project and apply ResOS's Codex Ask permissions. Preserve the source string.
 
+### Model and thinking settings
+
+With `runModelSettings`, an authenticated `GET /v1/projects/{projectId}/models` returns `{models}` for an accessible Codex project. Each model reports its `id`, `label`, `efforts`, optional `defaultEffort`, and `isDefault`. A run may include a `model` and an optional `effort` drawn from that model's catalog. Omit both to use the existing runtime defaults. ResOS validates the selection, retains it in the saved run, and uses it when checking request ID replays. The route still determines Ask or Edit permissions.
+
 ### Project write runs
 
 ResOS enables `projectWriteRuns` for its owner pairing when `RESOS_BRIDGE_WRITE_ROOTS` lists approved Linux directories and the bridge uses Codex. `GET /v1/projects/{projectId}/capabilities` reports the capability only for a registered, available project within those directories. The composer defaults to **Ask**. Selecting **Edit project** applies to the next message and switches its submission to `POST /v1/projects/{projectId}/conversations/{conversationId}/runs/write`. The server rejects disabled writes and treats the permission as part of the saved request, including retries.

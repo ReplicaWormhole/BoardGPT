@@ -136,6 +136,8 @@ struct PDFMarkupView: View {
     @AppStorage("chatInkTip") private var tip = ChatInkTip.variable
     @AppStorage("chatInkSize") private var size = ChatInkSize.medium
     @AppStorage("chatInkOpacity") private var opacity = 1.0
+    @AppStorage("chatEraserMode") private var eraserMode = ChatEraserMode.whole
+    @AppStorage("chatEraserSize") private var eraserSize = ChatEraserSize.medium
     @AppStorage("chatInkColor") private var color = ChatInkStyle.automaticColor
     @State private var fingerInk = false
     @State private var drawingEnabled = true
@@ -161,7 +163,8 @@ struct PDFMarkupView: View {
                 let pageInkColor = color == ChatInkStyle.automaticColor ? 0x000000 : color
                 PDFDrawingPage(
                     page: page, drawing: drawing,
-                    style: ChatInkStyle(tool: tool, tip: tip, size: size, color: pageInkColor, opacity: opacity),
+                    style: ChatInkStyle(tool: tool, tip: tip, size: size, color: pageInkColor, opacity: opacity,
+                                         eraserMode: eraserMode, eraserSize: eraserSize),
                     enabled: drawingEnabled, fingerInk: fingerInk, undoRequest: undoRequest,
                     onPencilTap: { tool = tool == .eraser ? lastDrawingTool : .eraser },
                     onDrawing: { updated in
@@ -172,6 +175,13 @@ struct PDFMarkupView: View {
                     onUndoAvailability: { canUndo = $0 }
                 )
                 .id(pageNumber)
+                .overlay {
+                    if drawingEnabled {
+                        ChatInkToolbar(tool: $tool, tip: $tip, size: $size, color: $color, opacity: $opacity,
+                                       fingerInk: $fingerInk, eraserMode: $eraserMode, eraserSize: $eraserSize,
+                                       canUndo: canUndo, onUndo: { undoRequest = UUID() }, automaticInkColor: .black)
+                    }
+                }
             } else if error == nil {
                 ProgressView()
             } else {
@@ -206,13 +216,6 @@ struct PDFMarkupView: View {
                     Button("Export annotated PDF", systemImage: "square.and.arrow.up", action: exportPDF)
                 }
                 .disabled(page == nil || openingChat || failedSave)
-            }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if page != nil, drawingEnabled {
-                ChatInkToolbar(tool: $tool, tip: $tip, size: $size, color: $color, opacity: $opacity,
-                               fingerInk: $fingerInk, canUndo: canUndo, onUndo: { undoRequest = UUID() },
-                               automaticInkColor: .black)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -428,7 +431,7 @@ private final class PDFPageScrollView: UIScrollView, UIScrollViewDelegate, PKCan
         panGestureRecognizer.minimumNumberOfTouches = enabled && fingerInk ? 2 : 1
         if self.style != style {
             self.style = style
-            canvas.tool = style.makeTool()
+            canvas.apply(style)
         }
         if let previous = self.undoRequest, previous != undoRequest {
             DispatchQueue.main.async { [weak self] in self?.canvas.undoManager?.undo() }

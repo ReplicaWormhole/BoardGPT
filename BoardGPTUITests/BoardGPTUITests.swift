@@ -44,6 +44,7 @@ final class BoardGPTUITests: XCTestCase {
     @MainActor
     func testDrawingToolbarQuickControls() throws {
         let app = XCUIApplication()
+        app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
         app.launch()
         app.buttons["Open sample conversation"].tap()
         let draw = app.buttons["chat-ink-mode"]
@@ -52,13 +53,16 @@ final class BoardGPTUITests: XCTestCase {
 
         let crayon = app.buttons["Crayon"]
         XCTAssertTrue(crayon.waitForExistence(timeout: 5))
+        let fine = app.buttons["ink-width-1"]
+        XCTAssertFalse(fine.exists)
+        if !crayon.isSelected { crayon.tap() }
         crayon.tap()
         XCTAssertTrue(crayon.isSelected)
-        let fine = app.buttons["ink-width-1"]
-        fine.tap()
+        XCTAssertTrue(fine.exists)
+        fine.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.2)).tap()
         XCTAssertTrue(fine.isSelected)
         let red = app.buttons["Red ink"]
-        red.tap()
+        red.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.18)).tap()
         XCTAssertTrue(red.isSelected)
 
         let settings = app.buttons["Stroke settings"]
@@ -72,11 +76,88 @@ final class BoardGPTUITests: XCTestCase {
         app.buttons["Done"].tap()
         XCTAssertTrue((settings.value as? String)?.contains(try XCTUnwrap(opacityValue)) == true)
 
-        app.buttons["Eraser"].tap()
-        XCTAssertFalse(settings.isEnabled)
-        XCTAssertFalse(fine.isEnabled)
+        let finger = app.buttons["Draw with finger"]
+        if !finger.isSelected { finger.tap() }
+        let canvas = app.descendants(matching: .any)["chat-ink-canvas"].firstMatch
+        let handle = app.descendants(matching: .any)["ink-toolbar-handle"].firstMatch
+        XCTAssertTrue(handle.exists)
+        let inkY: CGFloat = handle.frame.midY < canvas.frame.midY ? 0.75 : 0.25
+        let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: inkY))
+        let end = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: inkY))
+        start.press(forDuration: 0.15, thenDragTo: end)
+        XCTAssertEqual(canvas.value as? String, "1 strokes")
+
+        let eraser = app.buttons["Eraser"]
+        eraser.tap()
+        XCTAssertFalse(settings.exists)
+        app.buttons["Partial"].tap()
+        XCTAssertTrue(app.buttons["Partial"].isSelected)
+        let large = app.buttons["Large eraser"]
+        XCTAssertTrue(large.exists)
+        large.tap()
+        XCTAssertTrue(large.isSelected)
+        app.buttons["Whole stroke"].tap()
+        let eraseStart = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: inkY - 0.07))
+        let eraseEnd = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: inkY + 0.07))
+        eraseStart.press(forDuration: 0.15, thenDragTo: eraseEnd)
+        XCTAssertEqual(canvas.value as? String, "0 strokes")
+        eraser.tap()
+        XCTAssertFalse(large.exists)
+
+        crayon.tap()
         crayon.tap()
         XCTAssertTrue(fine.isSelected)
+
+        let initialY = handle.frame.midY
+        let travel: CGFloat = initialY < canvas.frame.midY ? 140 : -140
+        let origin = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        origin.press(forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: 65, dy: travel)))
+        XCTAssertGreaterThan(abs(handle.frame.midY - initialY), 70)
+
+        app.buttons["Paper"].tap()
+        app.buttons["Grid"].tap()
+        let spacing = app.sliders["Paper spacing"]
+        XCTAssertTrue(spacing.waitForExistence(timeout: 5))
+        let previousSpacing = spacing.value as? String
+        spacing.adjust(toNormalizedSliderPosition: 0.75)
+        XCTAssertNotEqual(spacing.value as? String, previousSpacing)
+        app.buttons["Done"].tap()
+    }
+
+    @MainActor
+    func testComposerSendsSelectedModelAndThinkingLevel() throws {
+        guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_COMPOSER"] == "1" else {
+            throw XCTSkip("This check requires an isolated bridge with a composer fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-live-smoke")
+        app.launch()
+        let project = app.buttons["project-composer_fixture"]
+        XCTAssertTrue(project.waitForExistence(timeout: 12))
+        project.tap()
+        app.buttons["chat-composer_chat"].tap()
+        let settings = app.buttons["composer-run-settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.tap()
+        let model = app.descendants(matching: .any)["composer-model"].firstMatch
+        XCTAssertTrue(model.waitForExistence(timeout: 6))
+        model.tap()
+        app.buttons["Fixture Model"].tap()
+        let thinking = app.descendants(matching: .any)["composer-thinking"].firstMatch
+        XCTAssertTrue(thinking.waitForExistence(timeout: 5))
+        thinking.tap()
+        app.buttons["High"].tap()
+        app.buttons["Done"].tap()
+        app.buttons["composer-attach"].tap()
+        XCTAssertTrue(app.buttons["Photos"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Files"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.4)).tap()
+        XCTAssertTrue(app.buttons["Photos"].waitForNonExistence(timeout: 4))
+        let composer = app.descendants(matching: .any)["chat-composer"].firstMatch
+        composer.tap()
+        composer.typeText("Explain the fixture.")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Model and thinking settings received."].waitForExistence(timeout: 12))
     }
 
     @MainActor
@@ -198,6 +279,7 @@ final class BoardGPTUITests: XCTestCase {
 
         app.buttons["Pen"].tap()
         let settings = app.buttons["Stroke settings"]
+        if !settings.exists { app.buttons["Pen"].tap() }
         settings.tap()
         app.buttons["Fountain nib"].tap()
         app.buttons["Done"].tap()
@@ -242,6 +324,7 @@ final class BoardGPTUITests: XCTestCase {
         mode.tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 8))
         XCTAssertEqual(canvas.value as? String, "1 strokes")
+        if !settings.exists { app.buttons["Pen"].tap() }
         XCTAssertTrue(red.isSelected)
         XCTAssertTrue((settings.value as? String)?.contains("Fountain nib") == true)
         XCTAssertTrue(broad.isSelected)

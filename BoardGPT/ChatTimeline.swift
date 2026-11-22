@@ -17,6 +17,7 @@ struct ChatTimeline: UIViewRepresentable {
 
     let snapshot: Snapshot
     let inkStore: ConversationInkStore
+    let paper: ChatPaperStyle
     let inkEnabled: Bool
     let inkStyle: ChatInkStyle
     let fingerInk: Bool
@@ -60,6 +61,7 @@ struct ChatTimeline: UIViewRepresentable {
     func updateUIView(_ page: ChatPage, context: Context) {
         page.onUndoAvailability = onInkUndoAvailability
         page.onInkError = onInkError
+        page.configurePaper(paper)
         page.configureDrawing(enabled: inkEnabled, style: inkStyle, fingerInk: fingerInk, undoRequest: undoInkRequest,
                               onPencilTap: onPencilTap)
         context.coordinator.onDiscussion = onDiscussion
@@ -167,6 +169,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
     var onInkError: ((String) -> Void)?
 
     private let canvas = PencilInkCanvas()
+    private let paperView = ChatPaperView()
     private let inkStore: ConversationInkStore
     private var drawing = PKDrawing()
     private var drawingTransform: CGAffineTransform?
@@ -184,6 +187,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         super.init(frame: .zero)
         clipsToBounds = true
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        addSubview(paperView)
         addSubview(webView)
 
         canvas.backgroundColor = .clear
@@ -223,6 +227,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         synchronizingScroll = true
+        paperView.frame = bounds
         webView.frame = bounds
         canvas.transform = .identity
         canvas.frame = bounds
@@ -242,6 +247,12 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         followTimeline()
     }
 
+    func configurePaper(_ style: ChatPaperStyle) {
+        guard paperView.style != style else { return }
+        paperView.style = style
+        updatePaperPosition()
+    }
+
     func configureDrawing(enabled: Bool, style: ChatInkStyle, fingerInk: Bool, undoRequest: UUID, onPencilTap: @escaping () -> Void) {
         canvas.isUserInteractionEnabled = enabled && drawingLoaded
         canvas.onPencilTap = canvas.isUserInteractionEnabled ? onPencilTap : nil
@@ -252,7 +263,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
             canvas.panGestureRecognizer.minimumNumberOfTouches = fingerInk ? 2 : 1
             if activeStyle != style {
                 activeStyle = style
-                canvas.tool = style.makeTool()
+                canvas.apply(style)
             }
         }
         if let previous = self.undoRequest, undoRequest != previous {
@@ -284,6 +295,12 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         let offset = CGPoint(x: 0, y: clampedTop)
         if canvas.contentOffset != offset { canvas.contentOffset = offset }
         canvas.transform = CGAffineTransform(translationX: 0, y: clampedTop - top)
+        updatePaperPosition()
+    }
+
+    private func updatePaperPosition() {
+        let transform = drawingTransform ?? .identity
+        paperView.updatePosition(scale: transform.a, x: transform.tx, y: -webView.scrollView.contentOffset.y)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -318,5 +335,57 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
             guard let self else { return }
             onUndoAvailability?(canvas.undoManager?.canUndo == true)
         }
+    }
+}
+
+private final class ChatPaperView: UIView {
+    var style = ChatPaperStyle(pattern: .plain, spacing: 32) {
+        didSet {
+            isHidden = style.pattern == .plain
+            setNeedsDisplay()
+        }
+    }
+    private var scale: CGFloat = 1
+    private var phase = CGPoint.zero
+
+    init() {
+        super.init(frame: .zero)
+        isHidden = true
+        isOpaque = false
+        isUserInteractionEnabled = false
+        contentMode = .redraw
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (paper: ChatPaperView, _) in
+            paper.setNeedsDisplay()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Use init()") }
+
+    func updatePosition(scale: CGFloat, x: CGFloat, y: CGFloat) {
+        let phase = CGPoint(x: x, y: y)
+        guard self.scale != scale || self.phase != phase else { return }
+        self.scale = scale
+        self.phase = phase
+        if !isHidden { setNeedsDisplay() }
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard !isHidden, let context = UIGraphicsGetCurrentContext() else { return }
+        let spacing = max(4, style.lineSpacing * scale)
+        let alpha = traitCollection.userInterfaceStyle == .dark ? 0.25 : 0.18
+        context.setStrokeColor(UIColor.systemBlue.resolvedColor(with: traitCollection).withAlphaComponent(alpha).cgColor)
+        context.setLineWidth(1 / max(1, contentScaleFactor))
+        for y in stride(from: phase.y.truncatingRemainder(dividingBy: spacing), to: bounds.height, by: spacing) {
+            context.move(to: CGPoint(x: 0, y: y))
+            context.addLine(to: CGPoint(x: bounds.width, y: y))
+        }
+        if style.pattern == .grid {
+            for x in stride(from: phase.x.truncatingRemainder(dividingBy: spacing), to: bounds.width, by: spacing) {
+                context.move(to: CGPoint(x: x, y: 0))
+                context.addLine(to: CGPoint(x: x, y: bounds.height))
+            }
+        }
+        context.strokePath()
     }
 }
