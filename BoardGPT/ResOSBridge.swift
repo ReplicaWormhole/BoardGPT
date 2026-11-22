@@ -15,6 +15,8 @@ struct BridgeConversation: Decodable {
     let title: String
     var messages: [BridgeMessage]
     let runs: [BridgeRun]
+    var source: BridgeAnchor?
+    var discussions: [BridgeDiscussion]?
 
     static func sample() throws -> Self {
         guard let url = Bundle.main.url(forResource: "BridgeFixture", withExtension: "json") else {
@@ -24,8 +26,8 @@ struct BridgeConversation: Decodable {
     }
 }
 
-struct BridgeMessage: Decodable, Identifiable {
-    enum Role: String, Decodable { case user, assistant }
+struct BridgeMessage: Codable, Equatable, Identifiable {
+    enum Role: String, Codable { case user, assistant }
 
     let id: String
     let revisionId: String
@@ -36,6 +38,28 @@ struct BridgeMessage: Decodable, Identifiable {
         let id = UUID().uuidString
         return Self(id: id, revisionId: id, role: role, source: source)
     }
+}
+
+struct BridgeSelection: Codable, Hashable {
+    let messageId: String
+    let revisionId: String
+    let startByte: Int
+    let endByte: Int
+}
+
+struct BridgeAnchor: Codable, Hashable {
+    let conversationId: String
+    let messageId: String
+    let revisionId: String
+    let startByte: Int
+    let endByte: Int
+    let quote: String
+}
+
+struct BridgeDiscussion: Codable, Equatable, Identifiable {
+    let id: String
+    let title: String
+    let source: BridgeAnchor
 }
 
 struct BridgeRun: Decodable {
@@ -119,6 +143,27 @@ struct ResOSBridge {
         try await load(["v1", "projects", project, "conversations", chat])
     }
 
+    func supportsDiscussions() async throws -> Bool {
+        do {
+            let capabilities: Capabilities = try await load(["v1", "capabilities"])
+            return capabilities.features.contains("discussions")
+        } catch BridgeError.rejected(404, _) {
+            return false
+        }
+    }
+
+    func startDiscussion(_ selection: BridgeSelection, project: String, chat: String) async throws -> BridgeConversation {
+        let body = try JSONEncoder().encode(selection)
+        return try await load(["v1", "projects", project, "conversations", chat, "discussions"], body: body)
+    }
+
+    func revision(for anchor: BridgeAnchor, project: String) async throws -> BridgeMessage {
+        try await load([
+            "v1", "projects", project, "conversations", anchor.conversationId,
+            "messages", anchor.messageId, "revisions", anchor.revisionId
+        ])
+    }
+
     func send(_ prompt: BridgePrompt, project: String, chat: String) async throws -> BridgeRun {
         let body = try JSONEncoder().encode(prompt)
         return try await load(["v1", "projects", project, "conversations", chat, "runs"], body: body)
@@ -153,6 +198,8 @@ struct ResOSBridge {
     }
 
     private struct ErrorBody: Decodable { let error: String }
+
+    private struct Capabilities: Decodable { let features: [String] }
 
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(

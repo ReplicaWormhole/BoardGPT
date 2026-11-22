@@ -5,6 +5,7 @@ struct WorkspaceView: View {
     @State private var token = ""
     @State private var host: ResOSBridge?
     @State private var connectionError: String?
+    @State private var sample = SampleNotebook()
 
     var body: some View {
         NavigationStack {
@@ -29,13 +30,20 @@ struct WorkspaceView: View {
                     }
                     Section {
                         NavigationLink("Open sample conversation") {
-                            ConversationView()
+                            ConversationView(sample: sample, chatID: SampleNotebook.rootID)
                         }
                     }
                 }
                 .navigationTitle("BoardGPT")
             }
         }
+        #if DEBUG
+        .task {
+            if ProcessInfo.processInfo.arguments.contains("--boardgpt-live-smoke") {
+                connectLiveSmokeTest()
+            }
+        }
+        #endif
     }
 
     private func connect() {
@@ -47,6 +55,24 @@ struct WorkspaceView: View {
             connectionError = error.localizedDescription
         }
     }
+
+    #if DEBUG
+    private func connectLiveSmokeTest() {
+        struct Connection: Decodable {
+            let origin: String
+            let token: String
+        }
+        let file = URL.cachesDirectory.appendingPathComponent("boardgpt-live-smoke.json")
+        do {
+            let data = try Data(contentsOf: file)
+            try FileManager.default.removeItem(at: file)
+            let connection = try JSONDecoder().decode(Connection.self, from: data)
+            host = try ResOSBridge(origin: connection.origin, token: connection.token)
+        } catch {
+            connectionError = "The live test connection could not be loaded."
+        }
+    }
+    #endif
 }
 
 private struct ProjectsView: View {
@@ -62,6 +88,7 @@ private struct ProjectsView: View {
             NavigationLink(project.name) {
                 ChatsView(host: host, project: project)
             }
+            .accessibilityIdentifier("project-" + project.id)
         }
         .navigationTitle("ResOS projects")
         .toolbar {
@@ -104,6 +131,7 @@ private struct ChatsView: View {
             NavigationLink(chat.title) {
                 ConversationView(host: host, projectID: project.id, chatID: chat.id)
             }
+            .accessibilityIdentifier("chat-" + chat.id)
         }
         .navigationTitle(project.name)
         .overlay {
@@ -131,6 +159,13 @@ private struct ChatsView: View {
 }
 
 private struct ConversationView: View {
+    private enum Destination: Hashable, Identifiable {
+        case discussion(String)
+        case source(BridgeAnchor)
+
+        var id: Self { self }
+    }
+
     private struct Remote {
         let host: ResOSBridge
         let projectID: String
@@ -145,7 +180,16 @@ private struct ConversationView: View {
         }
     }
 
-    private let remote: Remote?
+    @Environment(\.dismiss) private var dismiss
+    private let host: ResOSBridge?
+    private let projectID: String?
+    private let chatID: String
+    private let sample: SampleNotebook?
+    private let revealInParent: ((BridgeAnchor) -> Void)?
+    private var remote: Remote? {
+        guard let host, let projectID else { return nil }
+        return Remote(host: host, projectID: projectID, chatID: chatID)
+    }
     @State private var conversation: BridgeConversation?
     @State private var draft = ""
     @State private var pending: BridgePrompt?
@@ -153,39 +197,55 @@ private struct ConversationView: View {
     @State private var sending = false
     @State private var run: BridgeRun?
     @State private var error: String?
+    @State private var canDiscuss = false
+    @State private var destination: Destination?
+    @State private var selectedPassage: BridgeSelection?
+    @State private var focusSelection: BridgeAnchor?
+    @State private var focusRequest = UUID()
+    @State private var archivedMessage: BridgeMessage?
 
-    init() {
-        remote = nil
+    init(sample: SampleNotebook, chatID: String, focus: BridgeAnchor? = nil, revealInParent: ((BridgeAnchor) -> Void)? = nil) {
+        self.sample = sample
+        self.chatID = chatID
+        self.revealInParent = revealInParent
+        host = nil
+        projectID = nil
+        _focusSelection = State(initialValue: focus)
     }
 
-    init(host: ResOSBridge, projectID: String, chatID: String) {
-        remote = Remote(host: host, projectID: projectID, chatID: chatID)
+    init(host: ResOSBridge, projectID: String, chatID: String, focus: BridgeAnchor? = nil, revealInParent: ((BridgeAnchor) -> Void)? = nil) {
+        self.host = host
+        self.projectID = projectID
+        self.chatID = chatID
+        self.revealInParent = revealInParent
+        sample = nil
+        _focusSelection = State(initialValue: focus)
     }
 
     var body: some View {
-        ScrollViewReader { scroll in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 24) {
-                    if let conversation {
-                        ForEach(conversation.messages) { message in
-                            messageView(message).id(message.id)
-                        }
-                        if conversation.messages.isEmpty {
-                            ContentUnavailableView("Start a conversation", systemImage: "bubble.left")
-                        }
-                    } else if error == nil {
-                        ProgressView().frame(maxWidth: .infinity)
-                    }
-                    if let error {
-                        Text(error).foregroundStyle(.red)
-                    }
-                }
-                .padding(24)
-                .frame(maxWidth: 760)
-                .frame(maxWidth: .infinity)
+        VStack(spacing: 0) {
+            if let conversation {
+                ChatTimeline(
+                    snapshot: .init(
+                        messages: conversation.messages,
+                        discussions: conversation.discussions ?? [],
+                        canDiscuss: canDiscuss,
+                        source: conversation.source,
+                        focus: focusSelection,
+                        focusRequest: focusRequest,
+                        archivedMessage: archivedMessage
+                    ),
+                    onDiscussion: { destination = .discussion($0) },
+                    onSelection: { if selectedPassage == nil { selectedPassage = $0 } },
+                    onSource: showSource,
+                    onRefresh: load
+                )
+            } else if error == nil {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .onChange(of: conversation?.messages.last?.id) { _, messageID in
-                if let messageID { scroll.scrollTo(messageID, anchor: .bottom) }
+            if let error {
+                Text(error).foregroundStyle(.red).padding()
+                if conversation == nil { Button("Retry") { Task { await load() } } }
             }
         }
         .navigationTitle(conversation?.title ?? "Conversation")
@@ -197,25 +257,61 @@ private struct ConversationView: View {
         .task(id: attempt) {
             if let pending, let remote { await waitForReply(to: pending, on: remote) }
         }
-        .refreshable { await load() }
+        .task(id: selectedPassage) {
+            if let selectedPassage { await startDiscussion(selectedPassage) }
+        }
+        .task(id: focusRequest) { await fetchArchivedSource() }
+        .navigationDestination(item: $destination) { route in
+            switch route {
+            case .discussion(let id):
+                chat(id, revealInParent: focus)
+            case .source(let anchor):
+                chat(anchor.conversationId, focus: anchor)
+            }
+        }
     }
 
-    private func messageView(_ message: BridgeMessage) -> some View {
-        let isUser = message.role == .user
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(isUser ? "You" : "Assistant")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(message.source)
-                .textSelection(.enabled)
+    @ViewBuilder
+    private func chat(_ id: String, focus: BridgeAnchor? = nil, revealInParent: ((BridgeAnchor) -> Void)? = nil) -> some View {
+        if let host, let projectID {
+            ConversationView(host: host, projectID: projectID, chatID: id, focus: focus, revealInParent: revealInParent)
+        } else if let sample {
+            ConversationView(sample: sample, chatID: id, focus: focus, revealInParent: revealInParent)
         }
-        .padding(12)
-        .background(isUser ? Color.accentColor.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 14))
-        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+    }
+
+    private func focus(_ anchor: BridgeAnchor) {
+        focusSelection = anchor
+        focusRequest = UUID()
+    }
+
+    private func showSource(_ anchor: BridgeAnchor) {
+        if let revealInParent {
+            revealInParent(anchor)
+            dismiss()
+        } else {
+            destination = .source(anchor)
+        }
+    }
+
+    private func fetchArchivedSource() async {
+        archivedMessage = nil
+        guard let focusSelection, let host, let projectID else { return }
+        if conversation?.messages.contains(where: { $0.revisionId == focusSelection.revisionId }) == true { return }
+        do {
+            let revision = try await host.revision(for: focusSelection, project: projectID)
+            try Task.checkCancellation()
+            archivedMessage = revision
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
     }
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if selectedPassage != nil {
+                ProgressView("Opening discussion")
+            }
             if remote == nil {
                 Text("Sample conversation · Prewritten replies")
                     .font(.caption)
@@ -254,8 +350,10 @@ private struct ConversationView: View {
         do {
             if let remote {
                 conversation = try await remote.load()
-            } else if conversation == nil {
-                conversation = try BridgeConversation.sample()
+                if let supported = try? await remote.host.supportsDiscussions() { canDiscuss = supported }
+            } else if let sample {
+                conversation = try sample.load(chatID)
+                canDiscuss = true
             }
             error = nil
         } catch {
@@ -264,19 +362,44 @@ private struct ConversationView: View {
     }
 
     private func send() {
-        if remote == nil {
-            conversation?.messages.append(.sample(role: .user, source: draft))
-            conversation?.messages.append(.sample(
-                role: .assistant,
-                source: "Both terms in the differential are scalars and transposes of each other, so they are equal. That gives d(rᵀr) = 2rᵀdr."
-            ))
-            draft = ""
+        if let sample {
+            do {
+                conversation = try sample.reply(to: draft, in: chatID)
+                draft = ""
+            } catch {
+                self.error = error.localizedDescription
+            }
             return
         }
         pending = BridgePrompt(source: draft)
         draft = ""
         run = nil
         beginAttempt()
+    }
+
+    private func startDiscussion(_ selection: BridgeSelection) async {
+        defer { selectedPassage = nil }
+        do {
+            let child: BridgeConversation
+            if let remote {
+                child = try await remote.host.startDiscussion(selection, project: remote.projectID, chat: chatID)
+            } else if let sample {
+                child = try sample.startDiscussion(selection, in: chatID)
+            } else {
+                return
+            }
+            try Task.checkCancellation()
+            guard let source = child.source, source.conversationId == chatID else { throw BridgeError.invalidResponse }
+            var children = conversation?.discussions ?? []
+            if !children.contains(where: { $0.id == child.id }) {
+                children.append(BridgeDiscussion(id: child.id, title: child.title, source: source))
+                conversation?.discussions = children
+            }
+            error = nil
+            destination = .discussion(child.id)
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
     }
 
     private func beginAttempt() {

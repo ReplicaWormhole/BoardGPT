@@ -73,15 +73,35 @@ Cloud sync stores notebook data. Keep model credentials out of that store. Subsc
 
 ## Delivery and acceptance
 
-The [ResOS bridge contract](RESOS-BRIDGE.md) defines the first cross-repo implementation milestone. It starts with manual device credentials and a text round trip in an existing conversation.
+### Baseline text chat
 
-### First release
+The iPad can open an existing ResOS conversation, submit a text question, and display the saved response from the ChatGPT-backed Codex runtime on Linux. The working setup uses the Tailscale HTTPS endpoint and a manually entered ResOS device token. The [ResOS bridge contract](RESOS-BRIDGE.md) defines this baseline.
 
-- Pair one iPad and one Linux host. Open the same local project on both devices.
-- Select a passage that spans prose and a displayed formula, create a side discussion, then branch from its reply. Return to the parent and reopen the same discussion from the highlight after restarting either client. Verify the stored quote uses the original source string and renders correctly.
-- Mark up a derivation with Apple Pencil, attach an iPad screenshot to a prompt, and verify the saved run received the attachment and the exact source quote. Reopen the editable ink and sent image on Linux.
-- Annotate while Linux is unreachable, reconnect, and verify the ink syncs once. Edit a source message and verify the old quote and ink still resolve.
-- Start a coding run from the paired iPad using the Linux host's ChatGPT-backed Codex session. Review the output in the originating conversation. Confirm the iPad needs no OpenAI credential for this path.
+### Milestone 1 Passage-based discussions
+
+- Render Markdown and inline or display math from the original message string. Map selections to that revision's source range.
+- Select a passage on iPad that spans prose and a displayed formula. Start a discussion from the selection menu, send a follow-up, then create a further discussion from a reply.
+- Return to the parent and reopen the same discussion from its highlight after restarting either client. Open that discussion on Linux and verify the same quote and replies appear.
+- Edit the original message and verify that the discussion still opens against the saved revision.
+
+ResOS provides the authenticated discussion operations and persists the original source. BoardGPT provides the renderer, selection actions, highlight, and navigation. The [discussion bridge contract](DISCUSSIONS-BRIDGE.md) gives both clients a shared fixture and coordinate convention.
+
+### Milestone 2 Pencil and screenshots
+
+- Mark up a derivation with Apple Pencil. Leave the conversation, reopen it, and continue editing the ink.
+- Attach an iPad screenshot through the composer. Send it with a question from the relevant discussion and verify the saved run includes the image and source quote.
+- Reopen the sent image on Linux. Edit the original ink and verify the earlier attachment still shows what was sent.
+
+### Milestone 3 Reliable daily use
+
+- Create a top-level chat from the iPad. Reopen the app and reconnect with a Keychain-backed device token.
+- Keep a draft and ink while Linux is unreachable. Reconnect and verify the changes sync once. Edit a source message and verify its old quote and ink still resolve.
+- Disconnect during a run, reconnect, and resume checking that run. Verify one prompt and one run are present after reconnecting.
+
+### Milestone 4 Coding from a discussion
+
+- Start a coding run from a discussion in a project bound to Linux. Review any requested approval on iPad and inspect the diff or test results in the originating discussion.
+- Verify that the coding run uses the Linux host's ChatGPT-backed Codex session and that the app sends the selected context described in the run record.
 
 ### Cloud phase
 
