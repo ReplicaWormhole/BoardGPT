@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 
 struct WorkspaceView: View {
     @AppStorage("resOSOrigin") private var origin = ""
@@ -159,6 +160,12 @@ private struct ChatsView: View {
 }
 
 private struct ConversationView: View {
+    private struct ActiveInk: Identifiable {
+        let id = UUID()
+        let message: BridgeMessage
+        let document: InkDocument
+    }
+
     private enum Destination: Hashable, Identifiable {
         case discussion(String)
         case source(BridgeAnchor)
@@ -192,17 +199,48 @@ private struct ConversationView: View {
     }
     @State private var conversation: BridgeConversation?
     @State private var draft = ""
+    @FocusState private var composerFocused: Bool
     @State private var pending: BridgePrompt?
     @State private var attempt = 0
     @State private var sending = false
     @State private var run: BridgeRun?
     @State private var error: String?
     @State private var canDiscuss = false
+    @State private var canAttach = false
     @State private var destination: Destination?
+    @State private var passageToDiscuss: BridgeSelection?
     @State private var selectedPassage: BridgeSelection?
+    @State private var clearSelectionRequest = UUID()
     @State private var focusSelection: BridgeAnchor?
     @State private var focusRequest = UUID()
     @State private var archivedMessage: BridgeMessage?
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var screenshot: Screenshot?
+    @State private var openedScreenshot: Screenshot?
+    @State private var requestedImage: String?
+    @State private var inkEnabled = false
+    @State private var activeInk: ActiveInk?
+    @State private var inkRevisions: Set<String> = []
+    @AppStorage("chatInkTool") private var inkTool = ChatInkTool.pen
+    @AppStorage("chatInkTip") private var inkTip = ChatInkTip.variable
+    @AppStorage("chatInkSize") private var inkSize = ChatInkSize.medium
+    @AppStorage("chatInkColor") private var inkColor = ChatInkStyle.automaticColor
+    @State private var fingerInk = false
+    @State private var undoInkRequest = UUID()
+    @State private var canUndoInk = false
+
+    private var inkNamespace: String {
+        #if DEBUG
+        if sample != nil, let testNamespace = ProcessInfo.processInfo.environment["BOARDGPT_INK_TEST_NAMESPACE"] {
+            return testNamespace
+        }
+        #endif
+        return host?.inkOrigin ?? "sample"
+    }
+
+    private var inkNotebook: InkNotebook {
+        InkNotebook(namespace: host?.inkOrigin ?? "sample", conversationID: chatID)
+    }
 
     init(sample: SampleNotebook, chatID: String, focus: BridgeAnchor? = nil, revealInParent: ((BridgeAnchor) -> Void)? = nil) {
         self.sample = sample
@@ -235,11 +273,28 @@ private struct ConversationView: View {
                         focusRequest: focusRequest,
                         archivedMessage: archivedMessage
                     ),
-                    onDiscussion: { destination = .discussion($0) },
-                    onSelection: { if selectedPassage == nil { selectedPassage = $0 } },
+                    inkStore: ConversationInkStore(
+                        namespace: inkNamespace, projectID: projectID, conversationID: chatID
+                    ),
+                    inkEnabled: inkEnabled,
+                    inkStyle: ChatInkStyle(tool: inkTool, tip: inkTip, size: inkSize, color: inkColor),
+                    fingerInk: fingerInk,
+                    undoInkRequest: undoInkRequest,
+                    onInkUndoAvailability: { canUndoInk = $0 },
+                    onInkError: { error = $0 },
+                    onDiscussion: openDiscussion,
+                    onSelection: { passageToDiscuss = inkEnabled ? nil : $0 },
+                    clearSelectionRequest: clearSelectionRequest,
                     onSource: showSource,
-                    onRefresh: load
+                    onRefresh: load,
+                    onImage: { requestedImage = $0 }
                 )
+                .overlay(alignment: .bottom) {
+                    if let passageToDiscuss, !inkEnabled, selectedPassage == nil {
+                        discussionActions(for: passageToDiscuss)
+                            .padding(.bottom, 8)
+                    }
+                }
             } else if error == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -250,6 +305,31 @@ private struct ConversationView: View {
         }
         .navigationTitle(conversation?.title ?? "Conversation")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !inkRevisions.isEmpty {
+                    Menu("Previous markup", systemImage: "clock.arrow.circlepath") {
+                        ForEach(legacyInkMessages, id: \.revisionId) { message in
+                            Button(String(message.source.prefix(65))) { openLegacyInk(message) }
+                        }
+                    }
+                }
+                Toggle(isOn: $inkEnabled) {
+                    Label("Draw", systemImage: "pencil.tip")
+                }
+                .toggleStyle(.button)
+                .accessibilityIdentifier("chat-ink-mode")
+                .disabled(conversation == nil)
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if inkEnabled {
+                ChatInkToolbar(
+                    tool: $inkTool, tip: $inkTip, size: $inkSize, color: $inkColor, fingerInk: $fingerInk,
+                    canUndo: canUndoInk, onUndo: { undoInkRequest = UUID() }
+                )
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             composer
         }
@@ -261,6 +341,25 @@ private struct ConversationView: View {
             if let selectedPassage { await startDiscussion(selectedPassage) }
         }
         .task(id: focusRequest) { await fetchArchivedSource() }
+        .task(id: selectedPhoto) { await importScreenshot() }
+        .task(id: requestedImage) { await openScreenshot() }
+        .onChange(of: inkEnabled) { _, enabled in
+            if enabled {
+                composerFocused = false
+                clearPassageSelection()
+            }
+        }
+        .onChange(of: conversation?.messages, initial: true) { _, _ in updateInkRevisions() }
+        .onChange(of: archivedMessage) { _, _ in updateInkRevisions() }
+        .sheet(item: $activeInk) { ink in
+            InkEditor(document: ink.document) { edited in
+                try inkNotebook.save(edited, for: ink.message)
+                inkRevisions.insert(ink.message.revisionId)
+            }
+        }
+        .sheet(item: $openedScreenshot) { image in
+            ScreenshotSheet(image: image.preview)
+        }
         .navigationDestination(item: $destination) { route in
             switch route {
             case .discussion(let id):
@@ -307,6 +406,59 @@ private struct ConversationView: View {
         }
     }
 
+    private var inkSourceMessages: [BridgeMessage] {
+        (conversation?.messages ?? []) + (archivedMessage.map { [$0] } ?? [])
+    }
+
+    private var legacyInkMessages: [BridgeMessage] {
+        inkSourceMessages.filter { inkRevisions.contains($0.revisionId) }
+    }
+
+    private func updateInkRevisions() {
+        inkRevisions = Set(inkSourceMessages.filter(inkNotebook.contains).map(\.revisionId))
+    }
+
+    private func openLegacyInk(_ message: BridgeMessage) {
+        do {
+            activeInk = ActiveInk(message: message, document: try inkNotebook.load(message))
+        } catch {
+            self.error = "BoardGPT couldn’t open the saved drawing."
+        }
+    }
+
+    private func importScreenshot() async {
+        guard let selectedPhoto else { return }
+        do {
+            guard let data = try await selectedPhoto.loadTransferable(type: Data.self) else {
+                throw Screenshot.ImportError.unsupported
+            }
+            try Task.checkCancellation()
+            screenshot = try Screenshot.prepare(data)
+            error = nil
+            self.selectedPhoto = nil
+        } catch {
+            if !Task.isCancelled {
+                self.error = error.localizedDescription
+                self.selectedPhoto = nil
+            }
+        }
+    }
+
+    private func openScreenshot() async {
+        guard let requestedImage, let remote else { return }
+        do {
+            let bytes = try await remote.host.image(project: remote.projectID, chat: chatID, message: requestedImage)
+            try Task.checkCancellation()
+            openedScreenshot = try Screenshot(preview: Screenshot.thumbnail(in: bytes), jpeg: bytes)
+            self.requestedImage = nil
+        } catch {
+            if !Task.isCancelled {
+                self.error = error.localizedDescription
+                self.requestedImage = nil
+            }
+        }
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if selectedPassage != nil {
@@ -329,15 +481,36 @@ private struct ConversationView: View {
             if pending != nil && !sending {
                 Button("Resume checking") { beginAttempt() }
             }
+            if let screenshot {
+                HStack {
+                    Image(uiImage: screenshot.preview)
+                        .resizable().scaledToFit().frame(width: 68, height: 52)
+                        .accessibilityLabel("Screenshot preview")
+                    Text("Screenshot")
+                    Button("Remove", systemImage: "xmark.circle") { self.screenshot = nil }
+                        .labelStyle(.iconOnly)
+                        .disabled(pending != nil)
+                }
+            }
             HStack(alignment: .bottom) {
+                if canAttach {
+                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                        Label("Add screenshot", systemImage: "plus.circle")
+                            .labelStyle(.iconOnly)
+                    }
+                    .disabled(pending != nil)
+                }
                 TextField("Message", text: $draft, axis: .vertical)
+                    .focused($composerFocused)
                     .lineLimit(1...5)
                     .padding(8)
                     .disabled(pending != nil)
                     .accessibilityIdentifier("chat-composer")
                 Button("Send", action: send)
                     .buttonStyle(.borderedProminent)
-                    .disabled(conversation == nil || pending != nil || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(conversation == nil || pending != nil || (
+                        screenshot == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ))
             }
         }
         .padding()
@@ -350,7 +523,21 @@ private struct ConversationView: View {
         do {
             if let remote {
                 conversation = try await remote.load()
-                if let supported = try? await remote.host.supportsDiscussions() { canDiscuss = supported }
+                if let features = try? await remote.host.features() {
+                    canDiscuss = features.contains("discussions")
+                    canAttach = features.contains("images")
+                }
+                #if DEBUG
+                if canAttach, conversation?.source != nil,
+                   ProcessInfo.processInfo.arguments.contains("--boardgpt-live-smoke-image") {
+                    let fixture = URL.cachesDirectory.appendingPathComponent("boardgpt-live-smoke-image.jpg")
+                    if FileManager.default.fileExists(atPath: fixture.path) {
+                        let data = try Data(contentsOf: fixture)
+                        try FileManager.default.removeItem(at: fixture)
+                        screenshot = try Screenshot.prepare(data)
+                    }
+                }
+                #endif
             } else if let sample {
                 conversation = try sample.load(chatID)
                 canDiscuss = true
@@ -371,10 +558,61 @@ private struct ConversationView: View {
             }
             return
         }
-        pending = BridgePrompt(source: draft)
+        let source = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Review the attached screenshot." : draft
+        pending = BridgePrompt(source: source, imageJPEG: screenshot?.jpeg)
         draft = ""
         run = nil
         beginAttempt()
+    }
+
+    @ViewBuilder
+    private func discussionActions(for selection: BridgeSelection) -> some View {
+        let overlapping = (conversation?.discussions ?? []).filter { discussion in
+            let source = discussion.source
+            return source.messageId == selection.messageId && source.revisionId == selection.revisionId
+                && source.startByte < selection.endByte && selection.startByte < source.endByte
+        }
+        let exact = overlapping.filter {
+            $0.source.startByte == selection.startByte && $0.source.endByte == selection.endByte
+        }
+        let matches = exact.isEmpty ? overlapping : exact
+
+        HStack {
+            if exact.isEmpty {
+                Button("Start discussion") {
+                    clearPassageSelection()
+                    selectedPassage = selection
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            if let discussion = matches.first, matches.count == 1 {
+                Button("Open discussion") { openDiscussion(discussion.id) }
+                    .buttonStyle(.borderedProminent)
+            } else if !matches.isEmpty {
+                Menu("Open discussion") {
+                    ForEach(matches) { discussion in
+                        Button(discussion.title) { openDiscussion(discussion.id) }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            Button("Clear selection", systemImage: "xmark") { clearPassageSelection() }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+        }
+        .padding(6)
+        .background(.regularMaterial, in: Capsule())
+    }
+
+    private func openDiscussion(_ id: String) {
+        clearPassageSelection()
+        destination = .discussion(id)
+    }
+
+    private func clearPassageSelection() {
+        passageToDiscuss = nil
+        clearSelectionRequest = UUID()
     }
 
     private func startDiscussion(_ selection: BridgeSelection) async {
@@ -423,6 +661,7 @@ private struct ConversationView: View {
                     run = updated
                     if updated.status.isFinished {
                         pending = nil
+                        screenshot = nil
                         return
                     }
                 }
@@ -436,6 +675,24 @@ private struct ConversationView: View {
             }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct ScreenshotSheet: View {
+    let image: UIImage
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .padding()
+                .accessibilityLabel("Attached screenshot")
+                .navigationTitle("Screenshot")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { dismiss() } }
         }
     }
 }

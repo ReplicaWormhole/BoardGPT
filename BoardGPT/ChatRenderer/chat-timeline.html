@@ -1,18 +1,18 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline';">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline'; img-src data:;">
 <title>Conversation messages</title>
 <style>
-  :root { color-scheme: light dark; font: -apple-system-body; }
+  :root { color-scheme: light dark; font: 16px system-ui; -webkit-text-size-adjust: none; }
   body { margin: 0; color: CanvasText; background: transparent; }
-  main { box-sizing: border-box; max-width: 760px; margin: auto; padding: 16px 20px; }
+  main { box-sizing: border-box; margin: 0 auto; padding: 16px 20px; }
   article { display: flex; flex-direction: column; align-items: flex-start; margin-bottom: 20px; }
   article[data-role="user"] { align-items: flex-end; }
   .message { max-width: 100%; min-width: 0; box-sizing: border-box; padding: 8px 12px; }
   article[data-role="user"] .message { background: light-dark(#e8eef4, #243243); border-radius: 12px; }
-  .author { color: light-dark(#56616b, #c0c5cf); font: -apple-system-caption1; margin-bottom: 4px; }
+  .author { color: light-dark(#56616b, #c0c5cf); font: 12px system-ui; margin-bottom: 4px; }
   .empty { color: GrayText; text-align: center; }
   .chat-rich { overflow-wrap: anywhere; }
   .chat-rich > :first-child { margin-top: 0; }
@@ -26,8 +26,8 @@
   mark[data-focus] { background: light-dark(#ffe99d, #675623); }
   [hidden] { display: none !important; }
   aside { position: absolute; z-index: 1; display: grid; gap: 4px; padding: 5px; box-sizing: border-box; max-width: calc(100% - 16px); background: Canvas; border: 1px solid GrayText; border-radius: 10px; }
-  aside[data-placement="selection"] { position: fixed; bottom: 10px; left: 50%; translate: -50% 0; }
-  button { border: 0; border-radius: 7px; background: light-dark(#234261, #c8e0fa); color: light-dark(white, #142a42); padding: 7px 11px; min-height: 44px; font: -apple-system-subheadline; }
+  button { border: 0; border-radius: 7px; background: light-dark(#234261, #c8e0fa); color: light-dark(white, #142a42); padding: 7px 11px; min-height: 44px; font: 15px system-ui; }
+  .message-action { margin: 6px 8px 0 0; background: light-dark(#edf2f7, #26394d); color: CanvasText; }
 </style>
 <main aria-label="Conversation messages"></main>
 <aside aria-label="Discussion actions" hidden></aside>

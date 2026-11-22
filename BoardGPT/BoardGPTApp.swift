@@ -12,6 +12,17 @@ struct BoardGPTApp: App {
     var body: some Scene {
         WindowGroup {
             WorkspaceView()
+                .defaultAppStorage(appDefaults)
         }
+    }
+
+    private var appDefaults: UserDefaults {
+        #if DEBUG
+        if let namespace = ProcessInfo.processInfo.environment["BOARDGPT_INK_TEST_NAMESPACE"],
+           let isolatedDefaults = UserDefaults(suiteName: "BoardGPTUITests." + namespace) {
+            return isolatedDefaults
+        }
+        #endif
+        return .standard
     }
 }

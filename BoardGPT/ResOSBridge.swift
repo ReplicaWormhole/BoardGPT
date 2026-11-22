@@ -33,6 +33,7 @@ struct BridgeMessage: Codable, Equatable, Identifiable {
     let revisionId: String
     let role: Role
     let source: String
+    var imageId: String?
 
     static func sample(role: Role, source: String) -> Self {
         let id = UUID().uuidString
@@ -83,6 +84,7 @@ struct BridgeRun: Decodable {
 struct BridgePrompt: Encodable {
     let requestId = UUID().uuidString.lowercased()
     let source: String
+    var imageJPEG: Data?
 }
 
 enum BridgeError: LocalizedError {
@@ -107,6 +109,7 @@ struct ResOSBridge {
     private let origin: URL
     private let token: String
     private let session: URLSession
+    var inkOrigin: String { "\(origin.host ?? ""):\(origin.port ?? 443)" }
 
     init(origin: String, token: String) throws {
         let input = origin.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -143,12 +146,12 @@ struct ResOSBridge {
         try await load(["v1", "projects", project, "conversations", chat])
     }
 
-    func supportsDiscussions() async throws -> Bool {
+    func features() async throws -> Set<String> {
         do {
             let capabilities: Capabilities = try await load(["v1", "capabilities"])
-            return capabilities.features.contains("discussions")
+            return Set(capabilities.features)
         } catch BridgeError.rejected(404, _) {
-            return false
+            return []
         }
     }
 
@@ -169,14 +172,31 @@ struct ResOSBridge {
         return try await load(["v1", "projects", project, "conversations", chat, "runs"], body: body)
     }
 
+    func image(project: String, chat: String, message: String) async throws -> Data {
+        let (data, response) = try await request([
+            "v1", "projects", project, "conversations", chat, "messages", message, "image"
+        ], accept: "image/jpeg")
+        guard response.mimeType == "image/jpeg", data.count <= 2 * 1024 * 1024 else {
+            throw BridgeError.invalidResponse
+        }
+        return data
+    }
+
     private func load<Value: Decodable>(_ path: [String], body: Data? = nil) async throws -> Value {
+        let (data, _) = try await request(path, body: body)
+        return try JSONDecoder().decode(Value.self, from: data)
+    }
+
+    private func request(
+        _ path: [String], body: Data? = nil, accept: String = "application/json"
+    ) async throws -> (Data, HTTPURLResponse) {
         guard path.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy(Self.isPathByte) }) else {
             throw BridgeError.invalidResponse
         }
         let url = path.reduce(origin) { $0.appendingPathComponent($1) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(accept, forHTTPHeaderField: "Accept")
         if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -184,12 +204,11 @@ struct ResOSBridge {
         }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw BridgeError.invalidResponse }
-        let decoder = JSONDecoder()
         guard (200..<300).contains(http.statusCode) else {
-            let detail = try? decoder.decode(ErrorBody.self, from: data)
+            let detail = try? JSONDecoder().decode(ErrorBody.self, from: data)
             throw BridgeError.rejected(http.statusCode, detail?.error)
         }
-        return try decoder.decode(Value.self, from: data)
+        return (data, http)
     }
 
     private static func isPathByte(_ byte: UInt8) -> Bool {

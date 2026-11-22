@@ -1,3 +1,4 @@
+import PencilKit
 import SwiftUI
 import WebKit
 
@@ -13,16 +14,25 @@ struct ChatTimeline: UIViewRepresentable {
     }
 
     let snapshot: Snapshot
+    let inkStore: ConversationInkStore
+    let inkEnabled: Bool
+    let inkStyle: ChatInkStyle
+    let fingerInk: Bool
+    let undoInkRequest: UUID
+    let onInkUndoAvailability: (Bool) -> Void
+    let onInkError: (String) -> Void
     let onDiscussion: (String) -> Void
-    let onSelection: (BridgeSelection) -> Void
+    let onSelection: (BridgeSelection?) -> Void
+    let clearSelectionRequest: UUID
     let onSource: (BridgeAnchor) -> Void
     let onRefresh: () async -> Void
+    let onImage: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> ChatPage {
         let controller = WKUserContentController()
         controller.add(context.coordinator, name: "boardGPT")
         let configuration = WKWebViewConfiguration()
@@ -40,29 +50,36 @@ struct ChatTimeline: UIViewRepresentable {
         if let page = Bundle.main.url(forResource: "chat-timeline", withExtension: "html") {
             view.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
         }
-        return view
+        return ChatPage(webView: view, inkStore: inkStore)
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {
+    func updateUIView(_ page: ChatPage, context: Context) {
+        page.onUndoAvailability = onInkUndoAvailability
+        page.onInkError = onInkError
+        page.configureDrawing(enabled: inkEnabled, style: inkStyle, fingerInk: fingerInk, undoRequest: undoInkRequest)
         context.coordinator.onDiscussion = onDiscussion
         context.coordinator.onSelection = onSelection
         context.coordinator.onSource = onSource
         context.coordinator.onRefresh = onRefresh
+        context.coordinator.onImage = onImage
         context.coordinator.snapshot = snapshot
-        context.coordinator.render(in: view)
+        context.coordinator.render(in: page.webView)
+        context.coordinator.clearSelection(on: clearSelectionRequest, in: page.webView)
     }
 
-    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
-        view.configuration.userContentController.removeScriptMessageHandler(forName: "boardGPT")
+    static func dismantleUIView(_ page: ChatPage, coordinator: Coordinator) {
+        page.webView.configuration.userContentController.removeScriptMessageHandler(forName: "boardGPT")
     }
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var snapshot: Snapshot?
         var onDiscussion: ((String) -> Void)?
-        var onSelection: ((BridgeSelection) -> Void)?
+        var onSelection: ((BridgeSelection?) -> Void)?
+        private var clearedSelectionRequest: UUID?
         var onSource: ((BridgeAnchor) -> Void)?
         var onRefresh: (() async -> Void)?
+        var onImage: ((String) -> Void)?
         private var ready = false
         private var rendered: Snapshot?
 
@@ -90,8 +107,8 @@ struct ChatTimeline: UIViewRepresentable {
                   let payload = try? JSONSerialization.jsonObject(with: data) else { return }
             rendered = snapshot
             view.callAsyncJavaScript(
-                "window.renderTimeline(snapshot)",
-                arguments: ["snapshot": payload],
+                "window.renderTimeline(snapshot, paperWidth)",
+                arguments: ["snapshot": payload, "paperWidth": ChatPage.paperWidth],
                 in: nil,
                 in: .page
             ) { result in
@@ -99,13 +116,27 @@ struct ChatTimeline: UIViewRepresentable {
             }
         }
 
+        func clearSelection(on request: UUID, in view: WKWebView) {
+            defer { clearedSelectionRequest = request }
+            if ready, let previous = clearedSelectionRequest, previous != request {
+                view.evaluateJavaScript("window.clearTimelineSelection()")
+            }
+        }
+
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any],
-                  let snapshot, snapshot.canDiscuss else { return }
-            if body["viewSource"] as? Bool == true, let source = snapshot.source {
+                  let snapshot else { return }
+            if let id = body["image"] as? String,
+               snapshot.messages.contains(where: { $0.id == id && $0.imageId != nil }) {
+                onImage?(id)
+            } else if !snapshot.canDiscuss {
+                return
+            } else if body["viewSource"] as? Bool == true, let source = snapshot.source {
                 onSource?(source)
             } else if let id = body["discussionId"] as? String, snapshot.discussions.contains(where: { $0.id == id }) {
                 onDiscussion?(id)
+            } else if body["selection"] is NSNull {
+                onSelection?(nil)
             } else if let selection = body["selection"],
                       JSONSerialization.isValidJSONObject(selection),
                       let data = try? JSONSerialization.data(withJSONObject: selection),
@@ -115,4 +146,173 @@ struct ChatTimeline: UIViewRepresentable {
             }
         }
     }
+}
+
+@MainActor
+final class ChatPage: UIView, PKCanvasViewDelegate {
+    // The web page and the drawing share these coordinates, scaled to fit a narrower window.
+    static let paperWidth: CGFloat = 760
+
+    let webView: WKWebView
+    var onUndoAvailability: ((Bool) -> Void)?
+    var onInkError: ((String) -> Void)?
+
+    private let canvas = ChatInkCanvas()
+    private let inkStore: ConversationInkStore
+    private var drawing = PKDrawing()
+    private var drawingTransform: CGAffineTransform?
+    private var scrollObservations: [NSKeyValueObservation] = []
+    private var synchronizingScroll = false
+    private var applyingDrawing = false
+    private var drawingLoaded = false
+    private var reportedLoadError = false
+    private var activeStyle: ChatInkStyle?
+    private var undoRequest: UUID?
+
+    init(webView: WKWebView, inkStore: ConversationInkStore) {
+        self.webView = webView
+        self.inkStore = inkStore
+        super.init(frame: .zero)
+        clipsToBounds = true
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        addSubview(webView)
+
+        canvas.backgroundColor = .clear
+        canvas.isOpaque = false
+        canvas.contentInsetAdjustmentBehavior = .never
+        canvas.drawingPolicy = .pencilOnly
+        canvas.bounces = false
+        canvas.showsVerticalScrollIndicator = false
+        canvas.showsHorizontalScrollIndicator = false
+        canvas.isUserInteractionEnabled = false
+        canvas.isAccessibilityElement = false
+        canvas.accessibilityLabel = "Chat drawing canvas"
+        canvas.accessibilityIdentifier = "chat-ink-canvas"
+        canvas.delegate = self
+        addSubview(canvas)
+
+        do {
+            drawing = try inkStore.load()
+            drawingLoaded = true
+        } catch {
+            // A failed read must not overwrite the saved drawing.
+        }
+        updateCanvasAccessibility()
+        scrollObservations = [
+            webView.scrollView.observe(\.contentSize) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.followTimeline() }
+            },
+            webView.scrollView.observe(\.contentOffset) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.followTimeline() }
+            },
+        ]
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("ChatPage requires a web view and ink store") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        synchronizingScroll = true
+        webView.frame = bounds
+        canvas.transform = .identity
+        canvas.frame = bounds
+        synchronizingScroll = false
+
+        let scale = min(1, bounds.width / Self.paperWidth)
+        if scale > 0 {
+            let origin = max(0, (bounds.width - Self.paperWidth) / 2)
+            let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: origin, ty: 0)
+            if drawingTransform != transform {
+                applyingDrawing = true
+                canvas.drawing = drawing.transformed(using: transform)
+                drawingTransform = transform
+                applyingDrawing = false
+            }
+        }
+        followTimeline()
+    }
+
+    func configureDrawing(enabled: Bool, style: ChatInkStyle, fingerInk: Bool, undoRequest: UUID) {
+        canvas.isUserInteractionEnabled = enabled && drawingLoaded
+        canvas.isAccessibilityElement = canvas.isUserInteractionEnabled
+        canvas.accessibilityElementsHidden = !canvas.isUserInteractionEnabled
+        if canvas.isUserInteractionEnabled {
+            canvas.drawingPolicy = fingerInk ? .anyInput : .pencilOnly
+            canvas.panGestureRecognizer.minimumNumberOfTouches = fingerInk ? 2 : 1
+            if activeStyle != style {
+                activeStyle = style
+                canvas.tool = style.makeTool()
+            }
+        }
+        if let previous = self.undoRequest, undoRequest != previous {
+            DispatchQueue.main.async { [weak self] in
+                self?.canvas.undoManager?.undo()
+                self?.reportUndoAvailability()
+            }
+        }
+        self.undoRequest = undoRequest
+        if enabled && !drawingLoaded && !reportedLoadError {
+            reportedLoadError = true
+            DispatchQueue.main.async { [weak self] in
+                self?.onInkError?("BoardGPT couldn’t open the saved chat drawing.")
+            }
+        }
+    }
+
+    private func followTimeline() {
+        guard !synchronizingScroll else { return }
+        synchronizingScroll = true
+        defer { synchronizingScroll = false }
+        let timeline = webView.scrollView
+        let size = CGSize(width: bounds.width, height: max(bounds.height, timeline.contentSize.height))
+        if canvas.contentSize != size { canvas.contentSize = size }
+
+        // Match the web view during pull-to-refresh without extending the drawing area.
+        let top = timeline.contentOffset.y
+        let clampedTop = min(max(0, top), max(0, size.height - bounds.height))
+        let offset = CGPoint(x: 0, y: clampedTop)
+        if canvas.contentOffset != offset { canvas.contentOffset = offset }
+        canvas.transform = CGAffineTransform(translationX: 0, y: clampedTop - top)
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard canvas.isUserInteractionEnabled, !synchronizingScroll else { return }
+        let timeline = webView.scrollView
+        let offset = CGPoint(x: 0, y: scrollView.contentOffset.y)
+        guard timeline.contentOffset != offset else { return }
+        synchronizingScroll = true
+        timeline.contentOffset = offset
+        synchronizingScroll = false
+    }
+
+    func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        guard !applyingDrawing, drawingLoaded, let transform = drawingTransform else { return }
+        let updated = canvasView.drawing.transformed(using: transform.inverted())
+        drawing = updated
+        updateCanvasAccessibility()
+        do {
+            try inkStore.save(updated)
+        } catch {
+            onInkError?("BoardGPT couldn’t save the chat drawing.")
+        }
+        reportUndoAvailability()
+    }
+
+    private func updateCanvasAccessibility() {
+        canvas.accessibilityValue = "\(drawing.strokes.count) strokes"
+    }
+
+    private func reportUndoAvailability() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            onUndoAvailability?(canvas.undoManager?.canUndo == true)
+        }
+    }
+}
+
+private final class ChatInkCanvas: PKCanvasView {
+    private let inkUndoManager = UndoManager()
+
+    override var undoManager: UndoManager? { inkUndoManager }
 }

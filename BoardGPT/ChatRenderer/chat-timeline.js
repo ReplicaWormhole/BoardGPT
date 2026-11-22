@@ -8,6 +8,7 @@
   let previous = null;
   let focusedRequest = null;
   let choosingDiscussion = false;
+  let reportedSelection = null;
 
   function post(body) {
     window.webkit.messageHandlers.boardGPT.postMessage(body);
@@ -32,13 +33,6 @@
   function showMenu(rect, children) {
     menu.replaceChildren(...children);
     menu.hidden = false;
-    if (!rect) {
-      menu.dataset.placement = "selection";
-      menu.style.removeProperty("left");
-      menu.style.removeProperty("top");
-      return;
-    }
-    delete menu.dataset.placement;
     menu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8)) + "px";
     const roomBelow = window.innerHeight - rect.bottom;
     menu.style.top = window.scrollY + (roomBelow >= menu.offsetHeight + 10
@@ -122,17 +116,36 @@
       });
     }
 
-    bubble.append(author, rich.root);
+    bubble.append(author);
+    bubble.append(rich.root);
+    if (message.imageId && !archived) {
+      const open = button("View screenshot", () => post({ image: message.id }));
+      open.className = "message-action";
+      bubble.append(open);
+    }
     article.append(bubble);
     timeline.append(article);
     if (!archived) entries.push({ message, rich });
   }
 
+  function reportSelection(selection) {
+    const key = selection ? JSON.stringify(selection) : null;
+    if (key === reportedSelection) return;
+    reportedSelection = key;
+    window.webkit.messageHandlers.boardGPT.postMessage({ selection });
+  }
+
+  window.clearTimelineSelection = () => {
+    window.getSelection()?.removeAllRanges();
+    reportSelection(null);
+    closeMenu();
+  };
+
   function selectionChanged() {
     if (choosingDiscussion) return;
     const selection = window.getSelection();
     if (!previous?.canDiscuss || !selection?.rangeCount || selection.isCollapsed) {
-      closeMenu();
+      reportSelection(null);
       return;
     }
     const range = selection.getRangeAt(0);
@@ -144,28 +157,32 @@
       if (!rect.width || !rect.height) break;
       const startByte = encoder.encode(message.source.slice(0, span.start)).length;
       const endByte = encoder.encode(message.source.slice(0, span.end)).length;
-      const exact = previous.discussions.filter(discussion =>
-        matchesRevision(discussion.source, message)
-        && discussion.source.startByte === startByte
-        && discussion.source.endByte === endByte);
-      const controls = exact.length
-        ? exact.map(({ id, title }) => button(exact.length === 1 ? "Open discussion" : title, () => post({ discussionId: id })))
-        : [button("Start discussion", () => post({
-            selection: { messageId: message.id, revisionId: message.revisionId, startByte, endByte },
-          }))];
-      showMenu(null, controls);
+      reportSelection({ messageId: message.id, revisionId: message.revisionId, startByte, endByte });
       return;
     }
-    closeMenu();
+    reportSelection(null);
   }
 
-  window.renderTimeline = snapshot => {
+  let paperWidth;
+  function fitPage() {
+    if (!paperWidth) return;
+    const scale = Math.min(1, window.innerWidth / paperWidth);
+    timeline.style.width = paperWidth + "px";
+    timeline.style.zoom = scale;
+    timeline.style.minHeight = window.innerHeight / scale + "px";
+  }
+
+  window.addEventListener("resize", fitPage);
+
+  window.renderTimeline = (snapshot, width) => {
+    paperWidth = width;
+    fitPage();
     const oldTop = window.scrollY;
     const nearBottom = document.documentElement.scrollHeight - window.innerHeight - oldTop < 80;
     const latestMessageChanged = previous?.messages.at(-1)?.id !== snapshot.messages.at(-1)?.id;
     const anchored = snapshot.archivedMessage;
     const archived = anchored && !snapshot.messages.some(message => message.revisionId === anchored.revisionId) ? anchored : null;
-    closeMenu();
+    window.clearTimelineSelection();
     timeline.replaceChildren();
     entries = [];
     if (!snapshot.source && !snapshot.messages.length) {
@@ -181,11 +198,8 @@
       quote.append(button("View source", () => post({ viewSource: true })));
       timeline.append(quote);
     }
-    if (archived && !snapshot.messages.some(message => message.id === archived.id)) addMessage(archived, true, snapshot);
-    for (const message of snapshot.messages) {
-      addMessage(message, false, snapshot);
-      if (archived?.id === message.id) addMessage(archived, true, snapshot);
-    }
+    for (const message of snapshot.messages) addMessage(message, false, snapshot);
+    if (archived) addMessage(archived, true, snapshot);
     previous = snapshot;
     const target = timeline.querySelector("mark[data-focus]");
     if (target && focusedRequest !== snapshot.focusRequest) {

@@ -7,10 +7,10 @@ BoardGPT is an iPad chat app for working through AI answers by hand. A conversat
 ## Conversation and ink
 
 1. **Read and reply.** Open a project and choose a chat. The main conversation is a chronological timeline. Send text, an image, or both from the composer.
-2. **Start a discussion from a selection.** Select any passage in a message. The selection menu offers **Start discussion**. The new chat opens with the source passage quoted at the top and an empty composer. Selecting a passage inside a side discussion works the same way. Submitting a message sends the first request.
+2. **Start a discussion from a selection.** Select any passage in a message. The action bar offers **Start discussion**. Selecting a saved passage again offers **Open discussion**, including when the new selection covers only part of the saved quote. The new chat opens with the source passage quoted at the top and an empty composer. Selecting a passage inside a side discussion works the same way. Submitting a message sends the first request.
 3. **Return to the passage.** A saved discussion leaves a clickable highlight on its source. Tapping it reopens the discussion. **Back to parent** restores the source passage and the parent's draft and reading position. Each discussion has its own timeline, draft, and ink.
-4. **Write on the conversation.** Enter Draw mode to mark up a message, circle an equation, or work through a step. You can insert writing space below a message when you need more room. Ink scrolls with its source. The first version supports drawing, erasing, and undo. Pencil input draws and finger input scrolls on iPad.
-5. **Share ink with the AI.** Add an image using the composer's **+**. The first version accepts a screenshot from the iPad's image picker. The composer previews what will be sent and lets you remove it. A later in-app capture tool can create the same kind of attachment from a selected area. An attached screenshot remains as sent even if you edit the ink afterward.
+4. **Write on the conversation.** The live timeline is the base layer. A transparent ink canvas spans the whole scrollable page, including the text, margins, and space between replies. Draw mode routes Pencil to the pen or eraser and lets a finger scroll the same page. Ink stays visible in reading mode, where users can select text and open discussions. The toolbar offers pen, pencil, highlighter, and eraser, with round, pressure-sensitive, and fountain pen tips. It offers five stroke sizes, color swatches, a custom color picker, and undo. BoardGPT remembers the chosen tools across chats. Each conversation and nested discussion opens its own canvas.
+5. **Share ink with the AI.** Add an image using the composer's **+**. The first version accepts a screenshot from the iPad's image picker. The composer previews what will be sent and lets you remove it. An attached screenshot remains as sent even if you edit the ink afterward.
 
 ## Where projects live
 
@@ -23,7 +23,7 @@ Pick a home when creating a project. Its chats, side discussions, ink, and attac
 
 The iPad keeps a durable cache and a queue of unsynced changes for either home. A newly installed client gets cloud projects after sign-in. It gets local projects after pairing with and reaching the Linux host. Local projects are backed up through ResOS. A local project can still send explicitly chosen context to a model service when you ask the AI a question. Project storage and model processing are separate settings.
 
-**Storage decision for the first version.** Keep ResOS authoritative for local projects. Reuse its notebook store and stable IDs. Extend its versioned metadata for ink and image references, and save binary attachments in the ResOS app data directory alongside the notebook. The existing project folders remain on Linux under the user's control. Backups include the notebook records and referenced assets. [ResOS notebook storage](https://github.com/ReplicaWormhole/ResOS/blob/main/docs/decisions/0002-notebook-storage.md)
+**Storage in the iPad prototype.** ResOS owns the chat, discussion tree, runs, and sent screenshots. BoardGPT autosaves editable PencilKit strokes in iPad app storage, keyed by paired host, project, and conversation. The sync phase will add versioned ink references and store the referenced assets alongside the notebook. The existing project folders remain on Linux under the user's control. Backups include the notebook records and referenced assets. [ResOS notebook storage](https://github.com/ReplicaWormhole/ResOS/blob/main/docs/decisions/0002-notebook-storage.md)
 
 **Cloud phase.** Implement the same logical notebook interface over an account-scoped service with a database for message history and an object store for ink and images. A managed relational database and private object storage are the proposed defaults. Sign-in grants access to the user's projects. A paired Linux runner gets only the project and job access needed to execute its assigned runs. The proposed cross-home operation is **Copy to cloud**, which previews the project's scope and creates a separate project containing its branch tree, revisions, and referenced media. Repository files and Linux bindings require their own setup. Decide on a move operation after copy and recovery are proven.
 
@@ -37,11 +37,11 @@ Each message revision stores one UTF-8 source string. The clients render Markdow
 | Conversation | Stable ID, project ID, and optional parent conversation and source anchor. A top-level chat has no parent. Side discussions may nest. |
 | Message revision | Stable message ID, revision ID, author, source string, and attachment references. Edits create revisions. |
 | Source anchor | Message and revision IDs, a range in the source string expressed as zero-based, end-exclusive UTF-8 byte offsets on character boundaries, and the captured source quote. The quote remains viewable if the current text changes. |
-| Ink | Conversation ID, source message revision or writing-space ID, editable strokes, and the geometry needed to display them. Message ink uses the referenced revision's layout. Writing-space ink has its own coordinate system. |
+| Ink | One editable PencilKit drawing per conversation, stored in the chat page’s coordinate system. Discussion IDs address separate drawings. |
 | Attachment | Image asset, media type, and optional source reference. A sent message pins the uploaded image. |
 | Run | Conversation and prompt IDs, resolved input references, model and execution settings, status, and outputs. A retry records a new attempt against the saved input. |
 
-Reopen a discussion at its original revision if the live passage changed. Show ink against the rendering of the source revision it was drawn on. For the first version, preserve that annotated rendering's layout geometry across devices and scale it as a unit. This keeps a handwritten circle around the intended term even when the unannotated chat text would wrap differently.
+Reopen a discussion at its original revision if the live passage changed. The iPad uses a consistent layout width and text metrics for the live chat page. A narrower window scales the page and ink together. Scrolling and adding replies at the end preserve existing page coordinates. The prototype stores page coordinates. Edits to earlier messages can shift the text underneath, so anchoring strokes through revisions is a separate milestone. Previous per-message drawings remain accessible from a toolbar menu.
 
 ## Sync and execution
 
@@ -88,7 +88,7 @@ ResOS provides the authenticated discussion operations and persists the original
 
 ### Milestone 2 Pencil and screenshots
 
-- Mark up a derivation with Apple Pencil. Leave the conversation, reopen it, and continue editing the ink.
+- Write across two replies and the space between them. Scroll away and back, add a reply, and reopen the conversation. Verify the strokes still align. Open a nested discussion and verify it has a separate canvas.
 - Attach an iPad screenshot through the composer. Send it with a question from the relevant discussion and verify the saved run includes the image and source quote.
 - Reopen the sent image on Linux. Edit the original ink and verify the earlier attachment still shows what was sent.
 

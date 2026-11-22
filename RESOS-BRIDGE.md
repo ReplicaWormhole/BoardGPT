@@ -35,6 +35,14 @@ The run has `id`, `requestId`, `status`, and an optional human-readable `error`.
 
 Deduplicate the request ID within the conversation, including after a restart. A repeated request with identical source returns the original run. The same ID with a changed source returns 409. Use 401 for invalid credentials, 404 for missing or inaccessible resources, and 400 for invalid input. An error body can contain a user-facing `error` string. Avoid exposing filesystem paths or secrets in bridge responses.
 
+## Screenshot attachments
+
+When `GET /v1/capabilities` includes `images`, a run can include an optional `imageJPEG` field. Its value is base64 for one JPEG of at most 2 MiB. BoardGPT normalizes a picked screenshot to JPEG before sending. The request ID covers both the source and the attached bytes.
+
+ResOS saves the sent JPEG in its notebook's `chat-images/` directory and records its immutable image ID with the user message. The snapshot exposes that ID as `imageId`. An authenticated `GET /v1/projects/{projectId}/conversations/{conversationId}/messages/{messageId}/image` returns the saved bytes as `image/jpeg`. Reads use the same project authorization as message snapshots.
+
+Only the explicitly attached image is included as image input for the run. BoardGPT's editable Pencil drawings stay on the iPad in this release.
+
 ## First integration check
 
 1. Start the bridge against a disposable project and run the existing demo runtime. Confirm the iPad can read a conversation and post a text question.

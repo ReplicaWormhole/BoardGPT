@@ -8,7 +8,14 @@ final class SampleNotebook {
     func load(_ id: String) throws -> BridgeConversation {
         if let conversation = conversations[id] { return conversation }
         guard id == Self.rootID else { throw BridgeError.invalidResponse }
-        let sample = try BridgeConversation.sample()
+        var sample = try BridgeConversation.sample()
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--boardgpt-ink-test") {
+            sample.messages += (1...14).map { index in
+                .sample(role: .assistant, source: "Practice step \(index)\n\nExpand the residual and collect like terms.")
+            }
+        }
+        #endif
         conversations[id] = sample
         return sample
     }
