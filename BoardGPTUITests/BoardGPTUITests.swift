@@ -55,15 +55,20 @@ final class BoardGPTUITests: XCTestCase {
         XCTAssertTrue(crayon.waitForExistence(timeout: 5))
         let fine = app.buttons["ink-width-1"]
         XCTAssertFalse(fine.exists)
+        let handle = app.descendants(matching: .any)["ink-toolbar-handle"].firstMatch
+        XCTAssertTrue(handle.exists)
+        let closedFrame = crayon.frame
         if !crayon.isSelected { crayon.tap() }
         crayon.tap()
         XCTAssertTrue(crayon.isSelected)
         XCTAssertTrue(fine.exists)
-        fine.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.2)).tap()
+        XCTAssertEqual(crayon.frame, closedFrame)
+        fine.tap()
         XCTAssertTrue(fine.isSelected)
         let red = app.buttons["Red ink"]
-        red.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.18)).tap()
+        red.tap()
         XCTAssertTrue(red.isSelected)
+        XCTAssertEqual(crayon.frame, closedFrame)
 
         let settings = app.buttons["Stroke settings"]
         settings.tap()
@@ -79,8 +84,7 @@ final class BoardGPTUITests: XCTestCase {
         let finger = app.buttons["Draw with finger"]
         if !finger.isSelected { finger.tap() }
         let canvas = app.descendants(matching: .any)["chat-ink-canvas"].firstMatch
-        let handle = app.descendants(matching: .any)["ink-toolbar-handle"].firstMatch
-        XCTAssertTrue(handle.exists)
+        XCTAssertEqual(canvas.value as? String, "0 strokes")
         let inkY: CGFloat = handle.frame.midY < canvas.frame.midY ? 0.75 : 0.25
         let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: inkY))
         let end = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: inkY))
@@ -122,6 +126,56 @@ final class BoardGPTUITests: XCTestCase {
         spacing.adjust(toNormalizedSliderPosition: 0.75)
         XCTAssertNotEqual(spacing.value as? String, previousSpacing)
         app.buttons["Done"].tap()
+    }
+
+    @MainActor
+    func testDrawingToolbarDocksOnEveryEdge() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
+        app.launch()
+        app.buttons["Open sample conversation"].tap()
+        let draw = app.buttons["chat-ink-mode"]
+        XCTAssertTrue(draw.waitForExistence(timeout: 8))
+        draw.tap()
+
+        let handle = app.descendants(matching: .any)["ink-toolbar-handle"].firstMatch
+        let pen = app.buttons["Pen"]
+        let pencil = app.buttons["Pencil"]
+        XCTAssertTrue(handle.waitForExistence(timeout: 5))
+        let canvas = app.descendants(matching: .any)["chat-ink-canvas"].firstMatch
+        let edges: [(target: CGVector, vertical: Bool)] = [
+            (CGVector(dx: 0.025, dy: 0.5), true),
+            (CGVector(dx: 0.975, dy: 0.5), true),
+            (CGVector(dx: 0.5, dy: 0.97), false),
+            (CGVector(dx: 0.5, dy: 0.03), false),
+        ]
+
+        for (target, vertical) in edges {
+            let grip = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            grip.press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: target))
+            if vertical {
+                let expectedX = target.dx < 0.5 ? canvas.frame.minX : canvas.frame.maxX
+                XCTAssertEqual(pen.frame.midX, pencil.frame.midX, accuracy: 2)
+                XCTAssertEqual(pen.frame.midX, expectedX, accuracy: 40)
+            } else {
+                let expectedY = target.dy < 0.5 ? canvas.frame.minY : canvas.frame.maxY
+                XCTAssertEqual(pen.frame.midY, pencil.frame.midY, accuracy: 2)
+                XCTAssertEqual(pen.frame.midY, expectedY, accuracy: 40)
+            }
+
+            let penFrame = pen.frame
+            if !pen.isSelected { pen.tap() }
+            pen.tap()
+            let red = app.buttons["Red ink"]
+            XCTAssertTrue(red.exists)
+            red.tap()
+            XCTAssertTrue(red.isSelected)
+            XCTAssertEqual(pen.frame, penFrame)
+            pen.tap()
+            XCTAssertFalse(red.exists)
+        }
+
+        XCTAssertEqual(canvas.value as? String, "0 strokes")
     }
 
     @MainActor

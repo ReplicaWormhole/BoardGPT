@@ -459,6 +459,59 @@ struct ChatPaperStyle: Equatable {
     }
 }
 
+private enum InkToolbarEdge: String {
+    case top, bottom, left, right
+
+    var vertical: Bool { self == .left || self == .right }
+
+    static func near(_ point: CGPoint, in viewport: CGSize) -> Self? {
+        let distances: [(Self, CGFloat)] = [
+            (.top, point.y), (.bottom, viewport.height - point.y),
+            (.left, point.x), (.right, viewport.width - point.x),
+        ]
+        guard let (edge, distance) = distances.min(by: { $0.1 < $1.1 }), distance <= 56 else { return nil }
+        return edge
+    }
+}
+
+private struct InkToolbarGrip: UIViewRepresentable {
+    var onDrag: (CGSize, CGPoint, UIGestureRecognizer.State) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isAccessibilityElement = true
+        view.accessibilityLabel = "Move drawing toolbar"
+        view.accessibilityIdentifier = "ink-toolbar-handle"
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.dragged(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.allowedTouchTypes = [UITouch.TouchType.direct, .pencil, .indirectPointer].map {
+            NSNumber(value: $0.rawValue)
+        }
+        view.addGestureRecognizer(pan)
+        return view
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onDrag: onDrag) }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.onDrag = onDrag
+    }
+
+    final class Coordinator: NSObject {
+        var onDrag: (CGSize, CGPoint, UIGestureRecognizer.State) -> Void
+
+        init(onDrag: @escaping (CGSize, CGPoint, UIGestureRecognizer.State) -> Void) {
+            self.onDrag = onDrag
+        }
+
+        @objc func dragged(_ pan: UIPanGestureRecognizer) {
+            guard let window = pan.view?.window else { return }
+            let translation = pan.translation(in: window)
+            onDrag(CGSize(width: translation.x, height: translation.y), pan.location(in: window), pan.state)
+        }
+    }
+}
+
 struct ChatInkToolbar: View {
     @Binding var tool: ChatInkTool
     @Binding var tip: ChatInkTip
@@ -476,7 +529,9 @@ struct ChatInkToolbar: View {
     @State private var showingSettings = false
     @State private var showingPaper = false
     @State private var optionsVisible = false
-    @GestureState private var drag = CGSize.zero
+    @State private var drag: CGSize?
+    @State private var viewport = CGRect.zero
+    @AppStorage("inkToolbarDock") private var dock = ""
     @AppStorage("inkToolbarHorizontalPosition") private var horizontalPosition = 0.5
     @AppStorage("inkToolbarVerticalPosition") private var verticalPosition = 0.0
 
@@ -488,70 +543,159 @@ struct ChatInkToolbar: View {
         ("Yellow ink", 0xE8A924),
     ]
 
+    private let inset: CGFloat = 8
+
     var body: some View {
-        GeometryReader { viewport in
-            let inset: CGFloat = 8
-            let compactWidth: CGFloat = paper == nil ? 375 : 420
-            let expandedWidth: CGFloat = tool == .eraser ? 430 : 550
-            let width = min(max(1, viewport.size.width - 2 * inset),
-                            optionsVisible ? expandedWidth : compactWidth)
-            let stacked = tool != .eraser && width < 548
-            let height: CGFloat = optionsVisible ? (stacked ? 142 : 93) : 44
-            let spanX = max(0, viewport.size.width - width - 2 * inset)
-            let spanY = max(0, viewport.size.height - height - 2 * inset)
-            let x = spanX * horizontalPosition
-            let y = spanY * verticalPosition
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 4) {
-                    Image(systemName: "line.3.horizontal")
-                        .foregroundStyle(.secondary)
-                        .frame(width: 40, height: 44)
-                        .background(.regularMaterial, in: Capsule())
-                        .contentShape(Rectangle())
-                        .accessibilityLabel("Move drawing toolbar")
-                        .accessibilityIdentifier("ink-toolbar-handle")
-                        .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
-                            .updating($drag) { value, state, _ in state = value.translation }
-                            .onEnded { value in
-                                if spanX > 0 { horizontalPosition = clamped(x + value.translation.width, to: spanX) / spanX }
-                                if spanY > 0 { verticalPosition = clamped(y + value.translation.height, to: spanY) / spanY }
-                            })
-                    if width >= compactWidth {
-                        toolRow
-                    } else {
-                        ScrollView(.horizontal) { toolRow }.scrollIndicators(.hidden)
-                    }
-                }
-                .frame(height: 44)
-                if optionsVisible {
-                    if tool == .eraser {
-                        ScrollView(.horizontal) { eraserButtons }
-                            .scrollIndicators(.hidden)
-                            .frame(height: 44)
-                    } else if stacked {
-                        VStack(alignment: .leading, spacing: 5) {
-                            ScrollView(.horizontal) { colorButtons }.scrollIndicators(.hidden).frame(height: 44)
-                            ScrollView(.horizontal) { widthButtons }.scrollIndicators(.hidden).frame(height: 44)
+        let edge = InkToolbarEdge(rawValue: dock)
+        let vertical = edge?.vertical == true
+        let availableLength = vertical ? viewport.size.height : viewport.size.width
+        let fullLength: CGFloat = paper == nil ? 370 : 414
+        let length = min(max(1, availableLength - 2 * inset), fullLength)
+        let barSize = CGSize(width: vertical ? 44 : length, height: vertical ? length : 44)
+        let bounds = CGRect(x: inset + barSize.width / 2, y: inset + barSize.height / 2,
+                            width: max(0, viewport.size.width - barSize.width - 2 * inset),
+                            height: max(0, viewport.size.height - barSize.height - 2 * inset))
+        let home = barCenter(for: edge, in: bounds)
+        let center = CGPoint(x: clamped(home.x + (drag?.width ?? 0), from: bounds.minX, to: bounds.maxX),
+                             y: clamped(home.y + (drag?.height ?? 0), from: bounds.minY, to: bounds.maxY))
+
+        let selection = tool
+        let showOptions = optionsVisible && drag == nil
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+
+        ZStack {
+            if showOptions {
+                optionsPanel(for: selection, in: viewport.size, beside: center, barSize: barSize, edge: edge)
+            }
+            layout {
+                Image(systemName: "line.3.horizontal")
+                    .rotationEffect(.degrees(vertical ? 90 : 0))
+                    .foregroundStyle(.secondary)
+                    .frame(width: vertical ? 44 : 40, height: vertical ? 40 : 44)
+                    .background(.regularMaterial, in: Capsule())
+                    .accessibilityHidden(true)
+                    .overlay {
+                        InkToolbarGrip { translation, location, state in
+                            updateDrag(translation, location: location, state: state, home: home, fullLength: fullLength)
                         }
-                    } else {
-                        strokeRow.frame(height: 44)
                     }
+                if length == fullLength {
+                    toolGroup(vertical: vertical, selection: selection)
+                } else {
+                    ScrollView(vertical ? .vertical : .horizontal) { toolGroup(vertical: vertical, selection: selection) }
+                        .scrollIndicators(.hidden)
                 }
             }
             .buttonStyle(.plain)
-            .frame(width: width, height: height, alignment: .topLeading)
-            .position(x: inset + clamped(x + drag.width, to: spanX) + width / 2,
-                      y: inset + clamped(y + drag.height, to: spanY) + height / 2)
+            .frame(width: barSize.width, height: barSize.height)
+            .position(center)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .global)
+        } action: { frame in
+            viewport = frame
         }
     }
 
-    private func clamped(_ offset: CGFloat, to span: CGFloat) -> CGFloat {
-        min(span, max(0, offset))
+    private func updateDrag(_ translation: CGSize, location: CGPoint, state: UIGestureRecognizer.State,
+                            home: CGPoint, fullLength: CGFloat) {
+        switch state {
+        case .began, .changed:
+            drag = translation
+        case .ended:
+            let point = CGPoint(x: location.x - viewport.minX, y: location.y - viewport.minY)
+            let edge = InkToolbarEdge.near(point, in: viewport.size)
+            if edge == nil {
+                // A side dock becomes horizontal when dropped back into the page.
+                let width = min(max(1, viewport.width - 2 * inset), fullLength)
+                let spanX = max(0, viewport.width - width - 2 * inset)
+                let spanY = max(0, viewport.height - 44 - 2 * inset)
+                if spanX > 0 {
+                    horizontalPosition = clamped(home.x + translation.width - inset - width / 2,
+                                                 from: 0, to: spanX) / spanX
+                }
+                if spanY > 0 {
+                    verticalPosition = clamped(home.y + translation.height - inset - 22,
+                                               from: 0, to: spanY) / spanY
+                }
+            }
+            withAnimation(.easeOut(duration: 0.2)) {
+                dock = edge?.rawValue ?? ""
+                drag = nil
+            }
+        case .cancelled, .failed:
+            drag = nil
+        default:
+            break
+        }
     }
 
-    private var toolRow: some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 0) {
+    private func barCenter(for edge: InkToolbarEdge?, in bounds: CGRect) -> CGPoint {
+        switch edge {
+        case .top: CGPoint(x: bounds.midX, y: bounds.minY)
+        case .bottom: CGPoint(x: bounds.midX, y: bounds.maxY)
+        case .left: CGPoint(x: bounds.minX, y: bounds.midY)
+        case .right: CGPoint(x: bounds.maxX, y: bounds.midY)
+        case nil: CGPoint(x: bounds.minX + bounds.width * horizontalPosition,
+                          y: bounds.minY + bounds.height * verticalPosition)
+        }
+    }
+
+    private func clamped(_ value: CGFloat, from lower: CGFloat, to upper: CGFloat) -> CGFloat {
+        min(max(lower, upper), max(lower, value))
+    }
+
+    private func optionsPanel(for selection: ChatInkTool, in viewport: CGSize, beside bar: CGPoint,
+                              barSize: CGSize, edge: InkToolbarEdge?) -> some View {
+        let side = edge?.vertical == true
+        let gap: CGFloat = 5
+        let availableWidth = viewport.width - 2 * inset - (side ? barSize.width + gap : 0)
+        let eraserWidth: CGFloat = eraserMode == .partial ? 318 : 178
+        let width = min(max(1, availableWidth), selection == .eraser ? eraserWidth : 546)
+        let stacked = selection != .eraser && width < 546
+        let height: CGFloat = stacked ? 93 : 44
+        let x = switch edge {
+        case .left: bar.x + barSize.width / 2 + gap + width / 2
+        case .right: bar.x - barSize.width / 2 - gap - width / 2
+        default: clamped(bar.x, from: inset + width / 2, to: viewport.width - inset - width / 2)
+        }
+        let separation = (barSize.height + height) / 2 + gap
+        let opensBelow = edge != .bottom && bar.y + separation + height / 2 <= viewport.height - inset
+        let y = side ? clamped(bar.y, from: inset + height / 2, to: viewport.height - inset - height / 2)
+                     : bar.y + (opensBelow ? separation : -separation)
+
+        return Group {
+            if selection == .eraser {
+                if width < eraserWidth {
+                    ScrollView(.horizontal) { eraserButtons }.scrollIndicators(.hidden)
+                } else {
+                    eraserButtons
+                }
+            } else if stacked {
+                VStack(spacing: gap) {
+                    if width < 270 {
+                        ScrollView(.horizontal) { colorButtons }.scrollIndicators(.hidden)
+                        ScrollView(.horizontal) { widthButtons }.scrollIndicators(.hidden)
+                    } else {
+                        colorButtons
+                        widthButtons
+                    }
+                }
+            } else {
+                strokeRow
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(width: width, height: height, alignment: .leading)
+        .position(x: x, y: y)
+    }
+
+    private func toolGroup(vertical: Bool, selection: ChatInkTool) -> some View {
+        let groups = vertical ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+        let controls = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return groups {
+            controls {
                 ForEach(ChatInkTool.allCases, id: \.self) { kind in
                     Button {
                         if tool == kind {
@@ -563,18 +707,18 @@ struct ChatInkToolbar: View {
                         Image(systemName: kind.icon)
                             .font(.system(size: 18, weight: .medium))
                             .frame(width: 44, height: 44)
-                            .background(tool == kind ? Color.accentColor.opacity(0.22) : .clear, in: Capsule())
+                            .background(selection == kind ? Color.accentColor.opacity(0.22) : .clear, in: Capsule())
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(kind.title)
-                    .accessibilityAddTraits(tool == kind ? .isSelected : [])
-                    .accessibilityHint(tool == kind ? "Tap to show or hide tool options." : "")
+                    .accessibilityAddTraits(selection == kind ? .isSelected : [])
+                    .accessibilityHint(selection == kind ? "Tap to show or hide tool options." : "")
                 }
             }
-            .padding(.horizontal, 3)
+            .padding(vertical ? .vertical : .horizontal, 3)
             .background(.regularMaterial, in: Capsule())
 
-            HStack(spacing: 0) {
+            controls {
                 Button("Undo stroke", systemImage: "arrow.uturn.backward", action: onUndo)
                     .labelStyle(.iconOnly)
                     .frame(width: 44, height: 44)
@@ -603,7 +747,7 @@ struct ChatInkToolbar: View {
                     }
                 }
             }
-            .padding(.horizontal, 3)
+            .padding(vertical ? .vertical : .horizontal, 3)
             .background(.regularMaterial, in: Capsule())
         }
     }
