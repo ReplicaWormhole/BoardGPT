@@ -17,6 +17,12 @@ BoardGPT is an iPad chat app for working through AI answers by hand. A conversat
 
 Chat prose uses Latin Modern Roman for a LaTeX-style reading experience. Chats with saved ink from earlier versions keep their original type metrics so strokes stay aligned. Each chat keeps its type layout when reopened.
 
+**Navigate and export a chat.** The top-right **Page overview** opens a scrollable sidebar of numbered thumbnails and highlights the page at the top of the canvas. Tap a thumbnail to jump to that page. Use a consistent page height in canvas coordinates so page numbers stay the same while zooming. **Export PDF** shares the entire canvas as a paginated PDF through the system share sheet, including visible Pencil ink and added paper. Export keeps the chat open at its current reading position.
+
+**Rename a chat.** Choose **Rename chat** from the conversation toolbar. Use a nonblank title up to 120 UTF-16 code units. When the paired bridge supports renaming, ResOS stores the title for the chat and uses it in chat lists and discussion links. Sending the first message preserves a user-assigned title. The sample conversation supports renaming within its current session.
+
+**Continue while Codex runs.** On compatible bridges, type during a run and choose **Queue follow-up** or **Steer active turn** when permitted. A queued message starts with the final context of earlier turns. If a turn ends before it accepts steering, BoardGPT keeps the draft. The originating chat shows queued messages, acknowledged steering, and outstanding questions and approvals after reconnect. BoardGPT offers answers or a decline only where ResOS permits the action. Secret answers and approval of escalation stay on the ThinkPad.
+
 ## Project files and documents
 
 **Files** is the main entry point for the linked ResOS folder. Open documents in a full-screen reader inside BoardGPT. **PDF Library** gives quick access to imported and previously opened PDFs, including marked-up revisions. An iPad import is a local copy.

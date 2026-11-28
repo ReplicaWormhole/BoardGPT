@@ -145,6 +145,7 @@ private struct ProjectsView: View {
     @State private var answerFocus: ChatTimeline.AnswerFocus?
     @State private var selectedProjectID: String?
     @State private var selectedChatID: String?
+    @State private var renamedChat: BridgeChat?
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var columnsBeforeFocus: NavigationSplitViewVisibility = .all
     @State private var compactColumn: NavigationSplitViewColumn = .sidebar
@@ -165,7 +166,8 @@ private struct ProjectsView: View {
                 .navigationSplitViewColumnWidth(min: 170, ideal: 220)
         } content: {
             if let selectedProject {
-                ChatsView(host: host, project: selectedProject, capabilities: capabilities, selection: $selectedChatID) {
+                ChatsView(host: host, project: selectedProject, capabilities: capabilities, selection: $selectedChatID,
+                          renamedChat: renamedChat) {
                     compactColumn = .detail
                 }
                 .id(selectedProject.id)
@@ -179,7 +181,8 @@ private struct ProjectsView: View {
                     if let selectedProject, let selectedChatID {
                         ConversationView(host: host, projectID: selectedProject.id, chatID: selectedChatID,
                                          answerFocus: recentAnswer?.projectId == selectedProject.id
-                                            && recentAnswer?.conversationId == selectedChatID ? answerFocus : nil)
+                                            && recentAnswer?.conversationId == selectedChatID ? answerFocus : nil,
+                                         onRename: { renamedChat = $0 })
                             .id([selectedProject.id, selectedChatID])
                     } else {
                         ContentUnavailableView("Select a chat", systemImage: "bubble.left")
@@ -483,6 +486,7 @@ private struct ChatsView: View {
     let project: BridgeProject
     let capabilities: Set<String>
     @Binding var selection: String?
+    let renamedChat: BridgeChat?
     let showChat: () -> Void
 
     @State private var chats: [BridgeChat] = []
@@ -510,6 +514,10 @@ private struct ChatsView: View {
             }
         }
         .navigationTitle(project.name)
+        .onChange(of: renamedChat) { _, renamed in
+            guard let renamed, let index = chats.firstIndex(where: { $0.id == renamed.id }) else { return }
+            chats[index] = BridgeChat(id: renamed.id, title: renamed.title, parentId: chats[index].parentId)
+        }
         .toolbar {
             if capabilities.contains("projectFiles") {
                 Button(browsingFiles ? "Chats" : "Files", systemImage: browsingFiles ? "bubble.left" : "folder") {
@@ -711,8 +719,8 @@ struct ConversationView: View {
         let projectID: String
         let chatID: String
 
-        func load() async throws -> BridgeConversation {
-            try await host.conversation(project: projectID, chat: chatID)
+        func load(liveControls: Bool = false) async throws -> BridgeConversation {
+            try await host.conversation(project: projectID, chat: chatID, liveControls: liveControls)
         }
 
         func send(_ prompt: BridgePrompt) async throws -> BridgeRun {
@@ -727,6 +735,7 @@ struct ConversationView: View {
     private let sample: SampleNotebook?
     private let answerFocus: ChatTimeline.AnswerFocus?
     private let revealInParent: ((BridgeAnchor) -> Void)?
+    private let onRename: ((BridgeChat) -> Void)?
     private var remote: Remote? {
         guard let host, let projectID else { return nil }
         return Remote(host: host, projectID: projectID, chatID: chatID)
@@ -794,6 +803,19 @@ struct ConversationView: View {
     @State private var undoInkRequest = UUID()
     @State private var canUndoInk = false
     @State private var addPaperRequest: UUID?
+    @State private var pages = ChatPages()
+    @State private var showingPages = false
+    @State private var exportingChat = false
+    @State private var exportedChat: ProjectFileTransfer?
+    @State private var canRename = false
+    @State private var showingRename = false
+    @State private var renaming = false
+    @State private var titleDraft = ""
+    @State private var canQueue = false
+    @State private var hasLiveControls = false
+    @State private var showingRunControls = false
+    @State private var steering = false
+    @State private var pendingSteering: BridgeSteerPrompt?
 
     private var inkNamespace: String {
         #if DEBUG
@@ -832,6 +854,7 @@ struct ConversationView: View {
         self.sample = sample
         self.chatID = chatID
         self.revealInParent = revealInParent
+        onRename = nil
         answerFocus = nil
         host = nil
         projectID = nil
@@ -841,12 +864,14 @@ struct ConversationView: View {
 
     init(host: ResOSBridge, projectID: String, chatID: String, focus: BridgeAnchor? = nil,
          revealInParent: ((BridgeAnchor) -> Void)? = nil, initialScreenshot: Screenshot? = nil,
-         initialDocument: ComposerDocument? = nil, answerFocus: ChatTimeline.AnswerFocus? = nil) {
+         initialDocument: ComposerDocument? = nil, answerFocus: ChatTimeline.AnswerFocus? = nil,
+         onRename: ((BridgeChat) -> Void)? = nil) {
         self.host = host
         self.projectID = projectID
         self.chatID = chatID
         self.revealInParent = revealInParent
         self.answerFocus = answerFocus
+        self.onRename = onRename
         sample = nil
         _focusSelection = State(initialValue: focus)
         _screenshot = State(initialValue: initialScreenshot)
@@ -891,7 +916,8 @@ struct ConversationView: View {
                     clearSelectionRequest: clearSelectionRequest,
                     onSource: showSource,
                     onRefresh: load,
-                    onImage: { requestedImage = $0 }
+                    onImage: { requestedImage = $0 },
+                    pages: pages
                 )
                 .overlay(alignment: .bottom) {
                     if let passageToDiscuss, !inkEnabled, selectedPassage == nil {
@@ -909,6 +935,9 @@ struct ConversationView: View {
                         )
                     }
                 }
+                .overlay(alignment: .trailing) {
+                    if showingPages { ChatPageSidebar(pages: pages) }
+                }
             } else if error == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -924,6 +953,20 @@ struct ConversationView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 BoardAppearanceMenu()
+                Button("Page overview", systemImage: "rectangle.split.2x1") { showingPages.toggle() }
+                    .disabled(pages.count == 0)
+                    .accessibilityAddTraits(showingPages ? .isSelected : [])
+                Button("Export PDF", systemImage: "square.and.arrow.up") {
+                    Task { await exportChatPDF() }
+                }
+                .disabled(pages.count == 0 || exportingChat)
+                if canRename {
+                    Button("Rename chat", systemImage: "pencil.line") {
+                        titleDraft = conversation?.title ?? ""
+                        showingRename = true
+                    }
+                    .disabled(conversation == nil || renaming)
+                }
                 Button("Add paper", systemImage: "plus.rectangle") { addPaperRequest = UUID() }
                     .disabled(conversation == nil)
                 if let linkedPDF {
@@ -991,6 +1034,28 @@ struct ConversationView: View {
         .sheet(item: $openedScreenshot) { image in
             ScreenshotSheet(image: image.preview)
         }
+        .sheet(item: $exportedChat) { file in
+            ProjectActivitySheet(file: file.url)
+        }
+        .sheet(isPresented: $showingRunControls) {
+            if let conversation, let remote {
+                RunControlsView(conversation: conversation, onAnswer: { id, answers in
+                    try await remote.host.respond(to: id, project: remote.projectID, chat: chatID, answers: answers)
+                    conversationRefreshAfterDecision(id)
+                }, onDecline: { id in
+                    try await remote.host.decline(id, project: remote.projectID, chat: chatID)
+                    conversationRefreshAfterDecision(id)
+                })
+            }
+        }
+        .alert("Rename chat", isPresented: $showingRename) {
+            TextField("Chat title", text: $titleDraft)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { Task { await renameChat() } }
+                .disabled(validTitle == nil || validTitle == conversation?.title)
+        } message: {
+            Text("Enter a title of up to 120 characters.")
+        }
         .navigationDestination(item: $destination) { route in
             switch route {
             case .discussion(let id):
@@ -1020,10 +1085,53 @@ struct ConversationView: View {
         }
     }
 
+    private func exportChatPDF() async {
+        guard let page = pages.page, let conversation, !exportingChat else { return }
+        exportingChat = true
+        defer { exportingChat = false }
+        do {
+            exportedChat = ProjectFileTransfer(url: try await page.exportPDF(title: conversation.title))
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private var validTitle: String? {
+        let title = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unsupported = CharacterSet.controlCharacters.union(.newlines)
+        guard !title.isEmpty, title.utf16.count <= 120, title.rangeOfCharacter(from: unsupported) == nil else { return nil }
+        return title
+    }
+
+    private func renameChat() async {
+        guard let title = validTitle, !renaming, title != conversation?.title else { return }
+        renaming = true
+        defer { renaming = false }
+        do {
+            if let remote {
+                let renamed = try await remote.host.renameChat(chatID, in: remote.projectID, title: title)
+                conversation?.title = renamed.title
+                onRename?(renamed)
+            } else if let sample {
+                try sample.rename(chatID, title: title)
+                conversation?.title = title
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     @ViewBuilder
     private func chat(_ id: String, focus: BridgeAnchor? = nil, revealInParent: ((BridgeAnchor) -> Void)? = nil) -> some View {
         if let host, let projectID {
-            ConversationView(host: host, projectID: projectID, chatID: id, focus: focus, revealInParent: revealInParent)
+            ConversationView(host: host, projectID: projectID, chatID: id, focus: focus, revealInParent: revealInParent,
+                             onRename: { renamed in
+                conversation?.discussions = conversation?.discussions?.map { discussion in
+                    discussion.id == renamed.id
+                        ? BridgeDiscussion(id: discussion.id, title: renamed.title, source: discussion.source) : discussion
+                }
+                onRename?(renamed)
+            })
         } else if let sample {
             ConversationView(sample: sample, chatID: id, focus: focus, revealInParent: revealInParent)
         }
@@ -1151,6 +1259,13 @@ struct ConversationView: View {
             if pending != nil && !sending {
                 Button("Retry sending") { beginAttempt() }
             }
+            if liveControlsSummary != nil {
+                Button { showingRunControls = true } label: {
+                    Label(liveControlsSummary ?? "Codex run controls", systemImage: "bolt.horizontal.circle")
+                }
+                .font(.callout)
+                .accessibilityIdentifier("codex-run-controls")
+            }
             if followFailed, let run {
                 Button("Reconnect to run") {
                     followFailed = false
@@ -1190,7 +1305,7 @@ struct ConversationView: View {
                     .padding(.vertical, 3)
                     .focused($composerFocused)
                     .lineLimit(1...5)
-                    .disabled(pending != nil)
+                    .disabled(pending != nil || steering)
                     .accessibilityIdentifier("chat-composer")
                 if selectedFile != nil || selectedPhoto != nil {
                     ProgressView("Preparing attachment").font(.caption)
@@ -1213,7 +1328,7 @@ struct ConversationView: View {
                                 .contentShape(Rectangle())
                         }
                         .accessibilityIdentifier("composer-attach")
-                        .disabled(pending != nil || selectedFile != nil || selectedPhoto != nil)
+                        .disabled(pending != nil || steering || selectedFile != nil || selectedPhoto != nil)
                     }
                     if canWrite {
                         let mode = pending.map { $0.projectWrite ? Mode.agent : .chat } ?? preferredMode
@@ -1230,7 +1345,7 @@ struct ConversationView: View {
                         }
                         .accessibilityIdentifier("run-permissions")
                         .accessibilityHint("Agent can change files in this project. Chat is read-only.")
-                        .disabled(pending != nil || run?.status.isFinished == false)
+                        .disabled(pending != nil || steering || (run?.status.isFinished == false && !canQueue))
                     } else if loadedCapabilities && remote != nil {
                         Label(Mode.chat.title, systemImage: Mode.chat.symbol)
                             .font(.subheadline)
@@ -1255,18 +1370,30 @@ struct ConversationView: View {
                             runSettingsPicker.presentationCompactAdaptation(.popover)
                         }
                     }
-                    Button("Send", systemImage: "arrow.up", action: send)
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.circle)
-                        .disabled(
-                            conversation == nil || pending != nil || run?.status.isFinished == false
-                                || (remote != nil && !loadedCapabilities)
-                                || (canSelectModel && activeModel == nil)
-                                || (screenshot != nil && !canAttach && remote != nil)
-                                || selectedFile != nil || selectedPhoto != nil || preparedSource.isEmpty
-                                || preparedSource.utf16.count > ComposerDocument.promptLimit
-                        )
+                    if run?.status.isFinished == false && (canQueue || run?.canSteer == true) {
+                        Menu {
+                            if run?.canSteer == true {
+                                Button("Steer active turn", systemImage: "bolt") { Task { await steer() } }
+                                    .disabled(screenshot != nil || document != nil || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                            if canQueue {
+                                Button("Queue follow-up", systemImage: "text.badge.plus") { send(queueNext: true) }
+                                    .disabled(canSelectModel && activeModel == nil)
+                            }
+                        } label: {
+                            Label("Send options", systemImage: "arrow.up.circle.fill")
+                                .labelStyle(.iconOnly)
+                                .font(.title2)
+                                .frame(width: 44, height: 44)
+                        }
+                        .disabled(!canSubmitDraft)
+                    } else {
+                        Button("Send", systemImage: "arrow.up") { send() }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.circle)
+                            .disabled(!canSubmitDraft || run?.status.isFinished == false || (canSelectModel && activeModel == nil))
+                    }
                 }
             }
             .padding(12)
@@ -1404,6 +1531,29 @@ struct ConversationView: View {
         return ([question] + context).joined(separator: "\n\n")
     }
 
+    private var canSubmitDraft: Bool {
+        conversation != nil && pending == nil && !steering && (remote == nil || loadedCapabilities)
+            && (screenshot == nil || canAttach || remote == nil) && selectedFile == nil && selectedPhoto == nil
+            && !preparedSource.isEmpty && preparedSource.utf16.count <= ComposerDocument.promptLimit
+    }
+
+    private var liveControlsSummary: String? {
+        guard hasLiveControls, let conversation else { return nil }
+        let pending = (conversation.pendingRequests?.questions.count ?? 0) + (conversation.pendingRequests?.approvals.count ?? 0)
+        let queued = conversation.runs.count { $0.queueNext == true && $0.status == .queued }
+        let sent = conversation.runs.reduce(0) { $0 + ($1.steering?.count ?? 0) }
+        let parts = [pending > 0 ? "\(pending) pending" : nil, queued > 0 ? "\(queued) queued" : nil, sent > 0 ? "\(sent) steered" : nil]
+            .compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func conversationRefreshAfterDecision(_ id: String) {
+        conversation?.pendingRequests = conversation?.pendingRequests.map { requests in
+            BridgePendingRequests(questions: requests.questions.filter { $0.id != id },
+                                  approvals: requests.approvals.filter { $0.id != id })
+        }
+    }
+
     private func load() async {
         if savedTypography == nil {
             // Persist the typography before rendering so new ink uses the same layout when reopened.
@@ -1411,14 +1561,18 @@ struct ConversationView: View {
         }
         do {
             if let remote {
-                let snapshot = try await remote.load()
+                let initial = try await remote.load(liveControls: hasLiveControls)
                 let features: Set<String>
                 do {
                     features = try await remote.host.features()
                 } catch {
-                    conversation = snapshot
+                    conversation = initial
                     throw error
                 }
+                let live = !features.isDisjoint(with: ["runSteering", "queuedFollowUps", "pendingRunRequests"])
+                let snapshot = live && !hasLiveControls ? try await remote.load(liveControls: true) : initial
+                hasLiveControls = live
+                canQueue = features.contains("queuedFollowUps")
                 if legacyReplySpacing == nil {
                     // Keep the old footer coordinates when upgrading a conversation with saved ink.
                     let ids = features.contains("runContext") && conversationInkStore.hasSavedDrawing
@@ -1431,6 +1585,7 @@ struct ConversationView: View {
                     linkedPDF = item
                 }
                 canDiscuss = features.contains("discussions")
+                canRename = features.contains("renameChat")
                 canAttach = features.contains("images")
                 canSelectModel = features.contains("runModelSettings")
                 canStream = features.contains("runEvents")
@@ -1444,7 +1599,7 @@ struct ConversationView: View {
                     canWrite = false
                 }
                 loadedCapabilities = true
-                if let active = conversation?.runs.last(where: { !$0.status.isFinished }) {
+                if let active = nextActiveRun {
                     run = active
                     if followRequest?.id != active.id || followFailed {
                         followFailed = false
@@ -1452,6 +1607,7 @@ struct ConversationView: View {
                     }
                 } else {
                     run = conversation?.runs.last
+                    followRequest = nil
                 }
                 if canSelectModel && models == nil { await loadModels() }
                 #if DEBUG
@@ -1468,6 +1624,7 @@ struct ConversationView: View {
             } else if let sample {
                 conversation = try sample.load(chatID)
                 canDiscuss = true
+                canRename = true
             }
             error = nil
         } catch {
@@ -1475,11 +1632,16 @@ struct ConversationView: View {
         }
     }
 
-    private func send() {
+    private var nextActiveRun: BridgeRun? {
+        guard let runs = conversation?.runs else { return nil }
+        if !hasLiveControls { return runs.last { !$0.status.isFinished } }
+        return runs.first(where: { $0.status == .running }) ?? runs.first(where: { $0.status == .queued })
+    }
+
+    private func send(queueNext: Bool = false) {
         let source = preparedSource
-        guard !source.isEmpty, source.utf16.count <= ComposerDocument.promptLimit,
-              selectedPhoto == nil, selectedFile == nil,
-              remote == nil || loadedCapabilities, !canSelectModel || activeModel != nil else { return }
+        guard canSubmitDraft, !canSelectModel || activeModel != nil, !queueNext || canQueue,
+              queueNext || run?.status.isFinished != false else { return }
         if let sample {
             do {
                 conversation = try sample.reply(to: draft, in: chatID)
@@ -1494,10 +1656,33 @@ struct ConversationView: View {
         let model = canSelectModel ? activeModel : nil
         let effort = selectedEffort.flatMap { model?.efforts.contains($0) == true ? $0 : nil }
         pending = BridgePrompt(source: source, imageJPEG: screenshot?.jpeg, projectWrite: canWrite && preferredMode == .agent,
-                               model: model?.id, effort: effort)
+                               model: model?.id, effort: effort, queueNext: queueNext ? true : nil)
         draft = ""
-        run = nil
+        if !queueNext { run = nil }
         beginAttempt()
+    }
+
+    private func steer() async {
+        guard let remote, let run, run.canSteer == true, let turn = run.turnId,
+              screenshot == nil, document == nil, canSubmitDraft else { return }
+        let savedDraft = draft
+        let prompt = pendingSteering.flatMap { $0.expectedTurnId == turn && $0.source == savedDraft ? $0 : nil }
+            ?? BridgeSteerPrompt(expectedTurnId: turn, source: savedDraft)
+        steering = true
+        pendingSteering = prompt
+        defer { steering = false }
+        do {
+            try await remote.host.steer(prompt, run: run.id, project: remote.projectID, chat: chatID)
+            pendingSteering = nil
+            if draft == savedDraft { draft = "" }
+            error = nil
+            if let snapshot = try? await remote.load(liveControls: true) { conversation = snapshot }
+        } catch BridgeError.rejected(409, nil) {
+            pendingSteering = nil
+            error = "The turn ended before accepting your message. Your draft is still here."
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
     }
 
     @ViewBuilder
@@ -1599,13 +1784,23 @@ struct ConversationView: View {
             try Task.checkCancellation()
             guard accepted.requestId == prompt.requestId,
                   (accepted.projectWrite == true) == prompt.projectWrite else { throw BridgeError.invalidResponse }
-            run = accepted
             pending = nil
             screenshot = nil
             document = nil
             submittedDraft = ""
-            followFailed = false
-            followRequest = RunFollow(id: accepted.id)
+            if prompt.queueNext == true {
+                if let snapshot = try? await remote.load(liveControls: hasLiveControls) { conversation = snapshot }
+                if followRequest == nil || followFailed {
+                    let active = nextActiveRun ?? accepted
+                    run = active
+                    followFailed = false
+                    followRequest = RunFollow(id: active.id)
+                }
+            } else {
+                run = accepted
+                followFailed = false
+                followRequest = RunFollow(id: accepted.id)
+            }
         } catch BridgeError.rejected(let code, let detail) where code == 400 || code == 409 ||
             (prompt.projectWrite && (code == 403 || code == 404)) {
             if !Task.isCancelled {
@@ -1620,7 +1815,7 @@ struct ConversationView: View {
     }
 
     private func refreshRun(_ id: String, on remote: Remote) async throws -> BridgeRun {
-        let snapshot = try await remote.load()
+        let snapshot = try await remote.load(liveControls: hasLiveControls)
         try Task.checkCancellation()
         guard let saved = snapshot.runs.first(where: { $0.id == id }) else { throw BridgeError.invalidResponse }
         conversation = snapshot
@@ -1652,7 +1847,12 @@ struct ConversationView: View {
             }
             try Task.checkCancellation()
             followFailed = false
-            followRequest = nil
+            if let next = nextActiveRun, next.id != request.id {
+                run = next
+                followRequest = RunFollow(id: next.id)
+            } else {
+                followRequest = nil
+            }
         } catch {
             if !Task.isCancelled {
                 followFailed = true
@@ -1664,12 +1864,16 @@ struct ConversationView: View {
     private func stream(_ id: String, on remote: Remote) async {
         var answer = ""
         do {
-            try await remote.host.streamRun(project: remote.projectID, chat: remote.chatID, run: id) { event in
+            try await remote.host.streamRun(project: remote.projectID, chat: remote.chatID, run: id,
+                                            liveControls: hasLiveControls) { event in
                 guard !Task.isCancelled, var snapshot = conversation else { return }
                 answer = event.reset ? event.text : answer + event.text
                 if let index = snapshot.runs.firstIndex(where: { $0.id == id }) {
-                    snapshot.runs[index] = event.run
+                    var updated = event.run
+                    updated.questionId = event.questionId
+                    snapshot.runs[index] = updated
                 }
+                if hasLiveControls { snapshot.pendingRequests = event.pendingRequests }
                 if !answer.isEmpty {
                     if let index = snapshot.messages.firstIndex(where: { $0.id == id }) {
                         if !event.text.isEmpty || event.reset {

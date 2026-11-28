@@ -1,10 +1,44 @@
 import PDFKit
 import PencilKit
 import Testing
+import WebKit
 @testable import BoardGPT
 
 @MainActor
 struct PDFMarkupTests {
+    @Test func chatPDFIncludesOffscreenTextAndInkWithoutMovingTheReader() async throws {
+        let ink = ConversationInkStore(namespace: UUID().uuidString, projectID: nil, conversationID: "export")
+        try ink.save(stroke().transformed(using: CGAffineTransform(translationX: 0, y: 1_075)))
+        let webView = WKWebView()
+        let page = ChatPage(webView: webView, inkStore: ink)
+        page.frame = CGRect(x: 0, y: 0, width: 760, height: 420)
+        page.layoutIfNeeded()
+        webView.loadHTMLString("""
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <body style="margin: 0; height: 1450px">
+            <div>First page marker</div>
+            <div style="position: absolute; top: 1120px">Second page marker</div>
+            </body>
+            """, baseURL: nil)
+        for _ in 0..<60 where webView.scrollView.contentSize.height < 1_400 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(webView.scrollView.contentSize.height >= 1_400)
+        page.refreshPages()
+        webView.scrollView.contentOffset.y = 30
+        let initialOffset = webView.scrollView.contentOffset
+        let file = try await page.exportPDF(title: "Ink / text")
+        defer { ProjectFileTransfer.remove(file) }
+        let document = try #require(PDFDocument(url: file))
+        #expect(file.lastPathComponent == "Ink - text.pdf")
+        #expect(document.pageCount == 2)
+        #expect(document.page(at: 0)?.string?.contains("First page marker") == true)
+        let second = try #require(document.page(at: 1))
+        #expect(second.string?.contains("Second page marker") == true)
+        #expect(try redPixels(in: second.thumbnail(of: CGSize(width: 380, height: 540), for: .mediaBox)) > 20)
+        #expect(webView.scrollView.contentOffset == initialOffset)
+    }
+
     @Test func savesInkAndChatSeparatelyForEachProjectPDFRevision() throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }

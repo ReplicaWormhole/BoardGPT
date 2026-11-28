@@ -43,11 +43,12 @@ struct BridgeFileContents: Decodable {
 
 struct BridgeConversation: Decodable {
     let id: String
-    let title: String
+    var title: String
     var messages: [BridgeMessage]
     var runs: [BridgeRun]
     var source: BridgeAnchor?
     var discussions: [BridgeDiscussion]?
+    var pendingRequests: BridgePendingRequests?
 
     static func sample() throws -> Self {
         guard let url = Bundle.main.url(forResource: "BridgeFixture", withExtension: "json") else {
@@ -112,6 +113,11 @@ struct BridgeRun: Decodable, Identifiable {
     let error: String?
     let activity: BridgeRunActivity?
     var projectWrite: Bool? = nil
+    var canSteer: Bool? = nil
+    var turnId: String? = nil
+    var steering: [BridgeSteering]? = nil
+    var queueNext: Bool? = nil
+    var questionId: String? = nil
 }
 
 struct BridgeRunActivity: Decodable {
@@ -131,6 +137,48 @@ struct BridgeRunEvent: Decodable {
     let questionId: String
     let reset: Bool
     let text: String
+    var pendingRequests: BridgePendingRequests?
+}
+
+struct BridgeSteering: Decodable, Identifiable {
+    let id: String
+    let text: String
+}
+
+struct BridgePendingRequests: Decodable {
+    struct Questions: Decodable, Identifiable {
+        struct Question: Decodable, Identifiable {
+            struct Option: Decodable {
+                let label: String
+                let description: String
+            }
+
+            let id: String
+            let header: String
+            let question: String
+            let secret: Bool
+            let allowOther: Bool
+            let options: [Option]
+        }
+
+        let id: String
+        let jobId: String
+        let chatId: String
+        let canAnswer: Bool
+        let questions: [Question]
+    }
+
+    struct Approval: Decodable, Identifiable {
+        let id: String
+        let jobId: String
+        let chatId: String
+        let kind: String
+        let detail: String?
+        let canDecline: Bool
+    }
+
+    let questions: [Questions]
+    let approvals: [Approval]
 }
 
 struct BridgeModel: Decodable, Identifiable {
@@ -142,7 +190,7 @@ struct BridgeModel: Decodable, Identifiable {
 }
 
 struct BridgePrompt: Encodable {
-    private enum CodingKeys: String, CodingKey { case requestId, source, imageJPEG, model, effort }
+    private enum CodingKeys: String, CodingKey { case requestId, source, imageJPEG, model, effort, queueNext }
 
     let requestId = UUID().uuidString.lowercased()
     let source: String
@@ -150,6 +198,13 @@ struct BridgePrompt: Encodable {
     var projectWrite = false
     var model: String?
     var effort: String?
+    var queueNext: Bool?
+}
+
+struct BridgeSteerPrompt: Encodable, Equatable {
+    let requestId = UUID().uuidString.lowercased()
+    let expectedTurnId: String
+    let source: String
 }
 
 enum BridgeError: LocalizedError {
@@ -307,8 +362,16 @@ struct ResOSBridge {
         return catalog.models
     }
 
-    func conversation(project: String, chat: String) async throws -> BridgeConversation {
-        try await load(["v1", "projects", project, "conversations", chat])
+    func conversation(project: String, chat: String, liveControls: Bool = false) async throws -> BridgeConversation {
+        try await load(["v1", "projects", project, "conversations", chat], liveControls: liveControls)
+    }
+
+    func renameChat(_ chat: String, in project: String, title: String) async throws -> BridgeChat {
+        struct Rename: Encodable { let title: String }
+        let body = try JSONEncoder().encode(Rename(title: title))
+        let renamed: BridgeChat = try await load(["v1", "projects", project, "conversations", chat, "rename"], body: body)
+        guard renamed.id == chat, !renamed.title.isEmpty else { throw BridgeError.invalidResponse }
+        return renamed
     }
 
     func features() async throws -> Set<String> {
@@ -353,13 +416,43 @@ struct ResOSBridge {
         )
     }
 
+    func steer(_ prompt: BridgeSteerPrompt, run: String, project: String, chat: String) async throws {
+        struct Acknowledgment: Decodable { let status: String }
+        let body = try JSONEncoder().encode(prompt)
+        let acknowledgment: Acknowledgment = try await load(
+            ["v1", "projects", project, "conversations", chat, "runs", run, "steer"], body: body
+        )
+        guard acknowledgment.status == "accepted" else { throw BridgeError.invalidResponse }
+    }
+
+    func respond(to id: String, project: String, chat: String, answers: [String: String]?) async throws {
+        struct Response: Encodable {
+            let answers: [String: String]?
+            func encode(to encoder: any Encoder) throws {
+                var container = encoder.singleValueContainer()
+                try container.encode(["answers": answers])
+            }
+        }
+        try await respond(to: id, project: project, chat: chat, body: JSONEncoder().encode(Response(answers: answers)))
+    }
+
+    func decline(_ id: String, project: String, chat: String) async throws {
+        try await respond(to: id, project: project, chat: chat, body: Data(#"{"accept":false}"#.utf8))
+    }
+
+    private func respond(to id: String, project: String, chat: String, body: Data) async throws {
+        struct Response: Decodable { let answered: Bool }
+        let result: Response = try await load(["v1", "projects", project, "conversations", chat, "requests", id], body: body)
+        guard result.answered else { throw BridgeError.invalidResponse }
+    }
+
     func streamRun(
-        project: String, chat: String, run id: String,
+        project: String, chat: String, run id: String, liveControls: Bool = false,
         onEvent: @MainActor (BridgeRunEvent) -> Void
     ) async throws {
         let request = try makeRequest(
             ["v1", "projects", project, "conversations", chat, "runs", id, "events"],
-            accept: "text/event-stream"
+            accept: "text/event-stream", liveControls: liveControls
         )
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw BridgeError.invalidResponse }
@@ -388,17 +481,18 @@ struct ResOSBridge {
     }
 
     private func load<Value: Decodable>(
-        _ path: [String], body: Data? = nil, relativePath: String? = nil
+        _ path: [String], body: Data? = nil, relativePath: String? = nil, liveControls: Bool = false
     ) async throws -> Value {
-        let (data, _) = try await request(path, body: body, relativePath: relativePath)
+        let (data, _) = try await request(path, body: body, relativePath: relativePath, liveControls: liveControls)
         return try JSONDecoder().decode(Value.self, from: data)
     }
 
     private func request(
         _ path: [String], body: Data? = nil, accept: String = "application/json",
-        contentType: String = "application/json", relativePath: String? = nil
+        contentType: String = "application/json", relativePath: String? = nil, liveControls: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
-        let request = try makeRequest(path, body: body, accept: accept, contentType: contentType, relativePath: relativePath)
+        let request = try makeRequest(path, body: body, accept: accept, contentType: contentType,
+                                      relativePath: relativePath, liveControls: liveControls)
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw BridgeError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
@@ -410,15 +504,18 @@ struct ResOSBridge {
 
     private func makeRequest(
         _ path: [String], body: Data? = nil, accept: String,
-        contentType: String = "application/json", relativePath: String? = nil
+        contentType: String = "application/json", relativePath: String? = nil, liveControls: Bool = false
     ) throws -> URLRequest {
         guard path.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy(Self.isPathByte) }) else {
             throw BridgeError.invalidResponse
         }
         let endpoint = path.reduce(origin) { $0.appendingPathComponent($1) }
         var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
-        if let relativePath {
-            components?.queryItems = [URLQueryItem(name: "path", value: relativePath)]
+        var queryItems: [URLQueryItem] = []
+        if liveControls { queryItems.append(URLQueryItem(name: "liveControls", value: "1")) }
+        if let relativePath { queryItems.append(URLQueryItem(name: "path", value: relativePath)) }
+        if !queryItems.isEmpty {
+            components?.queryItems = queryItems
             let query = components?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
             components?.percentEncodedQuery = query
         }

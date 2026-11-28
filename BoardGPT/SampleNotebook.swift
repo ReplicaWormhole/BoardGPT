@@ -52,6 +52,19 @@ final class SampleNotebook {
         return discussion
     }
 
+    func rename(_ id: String, title: String) throws {
+        var conversation = try load(id)
+        conversation.title = title
+        conversations[id] = conversation
+        if let source = conversation.source {
+            var parent = try load(source.conversationId)
+            parent.discussions = parent.discussions?.map { discussion in
+                discussion.id == id ? BridgeDiscussion(id: id, title: title, source: source) : discussion
+            }
+            conversations[parent.id] = parent
+        }
+    }
+
     func reply(to question: String, in id: String) throws -> BridgeConversation {
         var conversation = try load(id)
         conversation.messages.append(.sample(role: .user, source: question))

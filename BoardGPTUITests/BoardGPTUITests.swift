@@ -42,6 +42,57 @@ final class BoardGPTUITests: XCTestCase {
     }
 
     @MainActor
+    func testChatRenameAndPageOverview() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
+        app.launchArguments += ["--boardgpt-ui-sample", "--boardgpt-ink-test"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.buttons["Open sample conversation"].tap()
+
+        let rename = app.buttons["Rename chat"]
+        XCTAssertTrue(rename.waitForExistence(timeout: 8))
+        rename.tap()
+        let field = app.alerts.textFields["Chat title"]
+        XCTAssertTrue(field.exists)
+        field.tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Least squares".count) + "Working notes")
+        app.alerts.buttons["Save"].tap()
+        XCTAssertTrue(app.navigationBars["Working notes"].waitForExistence(timeout: 5))
+
+        let overview = app.buttons["Page overview"]
+        XCTAssertTrue(overview.exists)
+        XCTAssertTrue(app.buttons["Add paper"].exists)
+        app.buttons["Add paper"].tap()
+        overview.tap()
+        let first = app.buttons["Page 1"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        first.tap()
+        XCTAssertTrue(first.isSelected)
+        let second = app.buttons["Page 2"]
+        XCTAssertTrue(second.exists)
+        second.tap()
+        XCTAssertTrue(second.isSelected)
+        let snapshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        snapshot.name = "BoardGPT page overview"
+        snapshot.lifetime = .keepAlways
+        add(snapshot)
+        overview.tap()
+        XCTAssertFalse(first.exists)
+
+        app.buttons["Export PDF"].tap()
+        let shareActions = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label IN %@", ["Working notes.pdf", "Save to Files", "AirDrop", "Copy"]
+        )).firstMatch
+        let sharePresented = shareActions.waitForExistence(timeout: 15)
+        let shareSnapshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shareSnapshot.name = "BoardGPT PDF share sheet"
+        shareSnapshot.lifetime = .keepAlways
+        add(shareSnapshot)
+        XCTAssertTrue(sharePresented, app.debugDescription)
+    }
+
+    @MainActor
     func testDrawingToolbarQuickControls() throws {
         let app = XCUIApplication()
         app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString

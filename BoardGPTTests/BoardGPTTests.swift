@@ -11,6 +11,27 @@ import Testing
 @testable import BoardGPT
 
 struct BoardGPTTests {
+    @Test func liveControlsDecodeQueuedMessagesAndPendingPermissions() throws {
+        let fixture = try #require(Bundle(for: FixtureOwner.self).url(forResource: "BridgeLiveFixture", withExtension: "json"))
+        let json = try Data(contentsOf: fixture)
+        let conversation = try JSONDecoder().decode(BridgeConversation.self, from: json)
+        let queued = try #require(conversation.runs.first { $0.queueNext == true })
+        #expect(queued.status == .queued)
+        #expect(conversation.messages.first { $0.id == queued.questionId }?.source == "Then explain the residual.")
+        #expect(conversation.runs.first?.steering?.first?.text == "Use the smaller example.")
+        #expect(conversation.pendingRequests?.questions.first?.canAnswer == false)
+        #expect(conversation.pendingRequests?.approvals.first?.canDecline == true)
+
+        let payload = try JSONEncoder().encode(BridgePrompt(source: "Follow up", queueNext: true))
+        let fields = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        #expect(fields["queueNext"] as? Bool == true)
+        let legacyPayload = try JSONEncoder().encode(BridgePrompt(source: "Send"))
+        let legacyFields = try #require(JSONSerialization.jsonObject(with: legacyPayload) as? [String: Any])
+        #expect(legacyFields["queueNext"] == nil)
+    }
+
+    private final class FixtureOwner {}
+
     @Test func composerIncludesAnExcerptForLargeTextFiles() throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("txt")
         defer { try? FileManager.default.removeItem(at: path) }

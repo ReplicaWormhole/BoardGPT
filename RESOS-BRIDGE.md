@@ -31,6 +31,8 @@ A conversation snapshot contains `id`, `title`, `messages` in reading order, and
 
 ### Creating projects and chats
 
+- With `renameChat`, `POST /v1/projects/{projectId}/conversations/{conversationId}/rename` accepts `{"title":"Working notes"}` and returns `{id,title}`. The pairing must have access to the project and the conversation must belong to it. ResOS trims surrounding whitespace and rejects a blank title, line breaks, control characters, and titles over 120 UTF-16 code units. The persisted title survives the first message and is reflected in chat lists and discussion links.
+
 - With `addProject`, `POST /v1/projects` accepts `{"path":"research/notes"}` and returns the registered `{id,name}` with status 200. ResOS explicitly enables this capability for its owner pairing and a configured Linux directory. Absolute paths and paths relative to that directory are accepted only if the resolved folder is a Git checkout inside the configured directory. Registration reuses the project ID for the same checkout, keeps the files in place, and returns no filesystem path.
 - With `createChat`, `POST /v1/projects/{projectId}/conversations` accepts `{"id":"d5778698-afcc-481a-b02c-f7d13cbd2d17"}` and returns `{id,title}` with status 200. The client supplies a lowercase UUIDv4 and reuses it on retry. ResOS creates an empty top-level conversation or returns the existing chat with that ID in the same project. Creation starts no model run.
 - Both routes require authentication. Chat creation requires access to the project. Invalid input returns 400, and unavailable projects or disabled routes return 404. Older clients can continue using the existing list routes.
@@ -87,3 +89,11 @@ Hosts advertise `runEvents`, `runContext`, and `chatTree` when these additions a
 `GET /v1/projects/{projectId}/conversations/{conversationId}/runs/{runId}/events` returns Server-Sent Events. Each update contains `run`, `questionId`, `text`, and `reset`. A new connection starts with the saved answer (`reset: true`). Later updates append text unless a reset is required. A terminal update closes the stream. BoardGPT checks the authoritative conversation snapshot after completion or interruption and reconnects to the same run ID. The bridge sends periodic heartbeats while a run is idle.
 
 The sibling `/context` endpoint returns the run's saved text input, included history and source quotes, text budget, omitted history count, and whether an image was attached. It uses the saved run record even if a message was edited later. A run can also save token counts, a bounded reasoning summary, and recent activity labels when Codex supplies those events. The bridge scopes both endpoints to the same authorized project and conversation as the run.
+
+## Optional Codex live controls
+
+Use `GET /v1/capabilities` to discover `runSteering`, `queuedFollowUps`, and `pendingRunRequests`. When supported, opt into the optional fields with `liveControls=1` on conversation snapshots and run event streams. The [live fixture](BoardGPTTests/BridgeLiveFixture.json) shows the opted-in shape. A run's optional `questionId` identifies the originating user message.
+
+- Set `queueNext: true` on a normal or project-write run submission to build context when the queued job starts.
+- Post `{requestId,expectedTurnId,source}` to `/v1/projects/{projectId}/conversations/{chat}/runs/{run}/steer` only when `canSteer` is true. Reuse the request ID when retrying the same steer. On a 409 response, retain the draft for the user.
+- Post `{answers:{questionId:"answer"}}` or `{answers:null}` to `/v1/projects/{projectId}/conversations/{chat}/requests/{id}` only where `canAnswer` is true. Where `canDecline` is true, an approval can receive `{accept:false}`. ResOS validates every operation against the pending request and the project's current permissions.

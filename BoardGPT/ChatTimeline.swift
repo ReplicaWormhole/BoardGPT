@@ -39,6 +39,7 @@ struct ChatTimeline: UIViewRepresentable {
     let onSource: (BridgeAnchor) -> Void
     let onRefresh: () async -> Void
     let onImage: (String) -> Void
+    let pages: ChatPages
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -63,6 +64,8 @@ struct ChatTimeline: UIViewRepresentable {
             view.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
         }
         let page = ChatPage(webView: view, inkStore: inkStore)
+        page.pages = pages
+        pages.page = page
         context.coordinator.page = page
         return page
     }
@@ -135,7 +138,11 @@ struct ChatTimeline: UIViewRepresentable {
                 in: nil,
                 in: .page
             ) { result in
-                if case .failure = result, self.rendered == snapshot { self.rendered = nil }
+                guard self.rendered == snapshot else { return }
+                switch result {
+                case .success: self.page?.refreshPages()
+                case .failure: self.rendered = nil
+                }
             }
         }
 
@@ -174,7 +181,7 @@ struct ChatTimeline: UIViewRepresentable {
 @MainActor
 final class ChatPage: UIView, PKCanvasViewDelegate {
     // The web page and the drawing share these coordinates, scaled to fit a narrower window.
-    static let paperWidth: CGFloat = 760
+    nonisolated static let paperWidth: CGFloat = 760
 
     let webView: WKWebView
     var onUndoAvailability: ((Bool) -> Void)?
@@ -183,6 +190,8 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
     private let canvas = PencilInkCanvas()
     private let paperView = ChatPaperView()
     private let inkStore: ConversationInkStore
+    weak var pages: ChatPages?
+    private var pagesReady = false
     private var drawing = PKDrawing()
     private var drawingTransform: CGAffineTransform?
     private var scrollObservations: [NSKeyValueObservation] = []
@@ -394,6 +403,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         canvas.transform = CGAffineTransform(scaleX: zoom, y: zoom)
             .translatedBy(x: clampedLeft - left, y: clampedTop - top)
         updatePaperPosition()
+        publishPagePosition()
     }
 
     private func updatePaperPosition() {
@@ -412,6 +422,116 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         timeline.contentOffset = offset
         synchronizingScroll = false
         updatePaperPosition()
+        publishPagePosition()
+    }
+
+    func refreshPages() {
+        pagesReady = true
+        publishPagePosition()
+    }
+
+    func publishPagePosition() {
+        guard pagesReady, let layout = pageLayout, let pages else { return }
+        let scroll = webView.scrollView
+        let offset = max(0, scroll.contentOffset.y)
+        let bottom = max(0, scroll.contentSize.height - scroll.bounds.height)
+        let current = bottom > 1 && offset >= bottom - 1
+            ? layout.count - 1 : min(layout.count - 1, Int(offset / layout.pageHeight))
+        pages.update(count: layout.count, current: current, from: self)
+    }
+
+    private var pageLayout: ChatPageLayout? {
+        let size = webView.scrollView.contentSize
+        guard size.width > 0, size.height > 0, let transform = drawingTransform else { return nil }
+        return ChatPageLayout(size: size, zoom: zoom, paperScale: transform.a * zoom,
+                              paperOrigin: transform.tx * zoom)
+    }
+
+    func jumpToPage(_ index: Int) {
+        guard let layout = pageLayout, let rect = layout.rect(for: index) else { return }
+        let scroll = webView.scrollView
+        let y = min(rect.minY, max(0, scroll.contentSize.height - scroll.bounds.height))
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y), animated: false)
+    }
+
+    func pageThumbnail(_ index: Int) async throws -> UIImage? {
+        guard let layout = pageLayout, let rect = layout.rect(for: index) else { return nil }
+        let artwork = try await capturePage(rect)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.5
+        let thumbnail = CGSize(width: 120, height: 120 * rect.height / rect.width)
+        let drawing = self.drawing
+        return UIGraphicsImageRenderer(size: thumbnail, format: format).image { renderer in
+            let context = renderer.cgContext
+            context.scaleBy(x: thumbnail.width / rect.width, y: thumbnail.height / rect.height)
+            drawPage(artwork, ink: drawing, rect: rect, layout: layout, in: context)
+        }
+    }
+
+    func exportPDF(title: String) async throws -> URL {
+        guard pagesReady, drawingLoaded, let layout = pageLayout else { throw ChatPDFError.unavailable }
+        let ink = drawing
+        var artwork: [CGPDFPage] = []
+        for index in 0..<layout.count {
+            try Task.checkCancellation()
+            guard let rect = layout.rect(for: index), pageLayout == layout else { throw ChatPDFError.unavailable }
+            artwork.append(try await capturePage(rect))
+        }
+        guard pageLayout == layout else { throw ChatPDFError.unavailable }
+        let format = UIGraphicsPDFRendererFormat()
+        format.documentInfo = [kCGPDFContextTitle as String: title]
+        let size = CGSize(width: layout.size.width / layout.zoom, height: layout.pageHeight / layout.zoom)
+        let data = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size), format: format).pdfData { renderer in
+            for (index, page) in artwork.enumerated() {
+                guard let rect = layout.rect(for: index) else { continue }
+                autoreleasepool {
+                    renderer.beginPage()
+                    let context = renderer.cgContext
+                    context.saveGState()
+                    context.scaleBy(x: 1 / layout.zoom, y: 1 / layout.zoom)
+                    drawPage(page, ink: ink, rect: rect, layout: layout, height: layout.pageHeight, in: context)
+                    context.restoreGState()
+                }
+            }
+        }
+        let separators = CharacterSet(charactersIn: "/:").union(.controlCharacters)
+        let name = title.components(separatedBy: separators).joined(separator: "-")
+        let safeName = String(decoding: name.utf8.prefix(200), as: UTF8.self)
+        return try ProjectFileTransfer.stage(data, name: "\(safeName.isEmpty ? "Chat" : safeName).pdf")
+    }
+
+    private func capturePage(_ rect: CGRect) async throws -> CGPDFPage {
+        let configuration = WKPDFConfiguration()
+        configuration.rect = rect
+        configuration.allowTransparentBackground = true
+        let data = try await webView.pdf(configuration: configuration)
+        guard let provider = CGDataProvider(data: data as CFData),
+              let page = CGPDFDocument(provider)?.page(at: 1) else { throw ChatPDFError.unavailable }
+        return page
+    }
+
+    private func drawPage(_ page: CGPDFPage, ink: PKDrawing, rect: CGRect, layout: ChatPageLayout,
+                          height: CGFloat? = nil, in context: CGContext) {
+        let bounds = CGRect(x: 0, y: 0, width: rect.width, height: height ?? rect.height)
+        context.setFillColor(UIColor.systemBackground.resolvedColor(with: traitCollection).cgColor)
+        context.fill(bounds)
+        paperView.drawLines(in: context, bounds: bounds, scale: layout.paperScale,
+                            phase: CGPoint(x: layout.paperOrigin, y: -rect.minY))
+        context.saveGState()
+        context.translateBy(x: 0, y: rect.height)
+        context.scaleBy(x: 1, y: -1)
+        context.concatenate(page.getDrawingTransform(.mediaBox, rect: CGRect(origin: .zero, size: rect.size),
+                                                      rotate: 0, preserveAspectRatio: false))
+        context.drawPDFPage(page)
+        context.restoreGState()
+
+        let transform = CGAffineTransform(a: layout.paperScale, b: 0, c: 0, d: layout.paperScale,
+                                          tx: layout.paperOrigin, ty: 0)
+        let inkRect = rect.applying(transform.inverted())
+        if ink.bounds.intersects(inkRect) {
+            let image = ink.image(from: inkRect, scale: min(2, 2_048 / max(inkRect.width, inkRect.height)))
+            image.draw(in: CGRect(origin: .zero, size: rect.size))
+        }
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
@@ -472,7 +592,12 @@ private final class ChatPaperView: UIView {
     }
 
     override func draw(_ rect: CGRect) {
-        guard !isHidden, let context = UIGraphicsGetCurrentContext() else { return }
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        drawLines(in: context, bounds: bounds, scale: scale, phase: phase)
+    }
+
+    func drawLines(in context: CGContext, bounds: CGRect, scale: CGFloat, phase: CGPoint) {
+        guard style.pattern != .plain else { return }
         let spacing = max(4, style.lineSpacing * scale)
         let alpha = traitCollection.userInterfaceStyle == .dark ? 0.25 : 0.18
         context.setStrokeColor(UIColor.systemBlue.resolvedColor(with: traitCollection).withAlphaComponent(alpha).cgColor)
