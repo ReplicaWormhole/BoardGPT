@@ -191,6 +191,7 @@ private struct MessageCanvas: UIViewRepresentable {
 
 final class PencilInkCanvas: PKCanvasView, UIPencilInteractionDelegate {
     private let inkUndoManager = UndoManager()
+    private lazy var selection = InkSelection(canvas: self)
     private let pencilInteraction = UIPencilInteraction()
     private let cursorOutline = CAShapeLayer()
     private let cursorEdge = CAShapeLayer()
@@ -234,6 +235,37 @@ final class PencilInkCanvas: PKCanvasView, UIPencilInteractionDelegate {
     required init?(coder: NSCoder) { fatalError("Use init()") }
 
     override var undoManager: UndoManager? { inkUndoManager }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if !isDrawingEnabled { selection.layoutHint() }
+    }
+
+    func configureSelection(_ mode: ChatSelectionMode?) {
+        if let mode { selection.mode = mode }
+        let drawingEnabled = mode == nil
+        guard isDrawingEnabled != drawingEnabled else { return }
+        isDrawingEnabled = drawingEnabled
+        selection.setEnabled(!drawingEnabled)
+    }
+
+    func clearInkSelection() {
+        if !isDrawingEnabled { selection.clear() }
+    }
+
+    func undoInk() {
+        clearInkSelection()
+        inkUndoManager.undo()
+    }
+
+    func replaceInk(with updated: PKDrawing) {
+        let previous = drawing
+        drawing = updated
+        inkUndoManager.registerUndo(withTarget: self) { canvas in
+            canvas.clearInkSelection()
+            canvas.replaceInk(with: previous)
+        }
+    }
 
     func apply(_ style: ChatInkStyle) {
         let updated = style.makeTool()
@@ -307,7 +339,7 @@ private final class InkContactObserver: UIGestureRecognizer {
 }
 
 enum ChatInkTool: String, CaseIterable {
-    case pen, pencil, highlighter, crayon, eraser
+    case pen, pencil, highlighter, crayon, eraser, select
 
     var title: String { rawValue.capitalized }
 
@@ -318,8 +350,16 @@ enum ChatInkTool: String, CaseIterable {
         case .highlighter: "highlighter"
         case .crayon: "paintbrush.pointed"
         case .eraser: "eraser"
+        case .select: "square.dashed"
         }
     }
+}
+
+enum ChatSelectionMode: String, CaseIterable {
+    case freeform, boxed
+
+    var title: String { rawValue.capitalized }
+    var icon: String { self == .freeform ? "lasso" : "rectangle.dashed" }
 }
 
 enum ChatInkTip: String, CaseIterable {
@@ -402,6 +442,7 @@ struct ChatInkStyle: Equatable {
     let opacity: Double
     var eraserMode = ChatEraserMode.whole
     var eraserSize = ChatEraserSize.medium
+    var selectionMode = ChatSelectionMode.boxed
 
     static func clampedOpacity(_ opacity: Double) -> Double {
         guard opacity.isFinite else { return 1 }
@@ -411,7 +452,7 @@ struct ChatInkStyle: Equatable {
     func makeTool() -> PKTool {
         let inkType: PKInkingTool.InkType
         switch tool {
-        case .pen: inkType = tip.inkType
+        case .pen, .select: inkType = tip.inkType
         case .pencil: inkType = .pencil
         case .highlighter: inkType = .marker
         case .crayon: inkType = .crayon
@@ -530,6 +571,7 @@ struct ChatInkToolbar: View {
     @Binding var fingerInk: Bool
     @Binding var eraserMode: ChatEraserMode
     @Binding var eraserSize: ChatEraserSize
+    @Binding var selectionMode: ChatSelectionMode
     let canUndo: Bool
     let onUndo: () -> Void
     var automaticInkColor: UIColor = .label
@@ -538,6 +580,7 @@ struct ChatInkToolbar: View {
     @State private var showingSettings = false
     @State private var showingPaper = false
     @State private var optionsVisible = false
+    @State private var selectionOptionsVisible = true
     @State private var drag: CGSize?
     @State private var dragLocation: CGPoint?
     @State private var viewport = CGRect.zero
@@ -559,7 +602,7 @@ struct ChatInkToolbar: View {
         let edge = InkToolbarEdge(rawValue: dock)
         let target = dragLocation.flatMap { InkToolbarEdge.near($0, in: viewport.size) }
         let vertical = (target ?? edge)?.vertical == true
-        let fullLength: CGFloat = paper == nil ? 370 : 414
+        let fullLength: CGFloat = paper == nil ? 414 : 458
         let homeSize = barSize(vertical: edge?.vertical == true, fullLength: fullLength)
         let size = barSize(vertical: vertical, fullLength: fullLength)
         let bounds = movementBounds(for: size)
@@ -571,7 +614,7 @@ struct ChatInkToolbar: View {
                              y: clamped(y, from: bounds.minY, to: bounds.maxY))
 
         let selection = tool
-        let showOptions = optionsVisible && drag == nil
+        let showOptions = drag == nil && (selection == .select ? selectionOptionsVisible : optionsVisible)
         let layout = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
 
         ZStack {
@@ -618,6 +661,9 @@ struct ChatInkToolbar: View {
             proxy.frame(in: .global)
         } action: { frame in
             viewport = frame
+        }
+        .onChange(of: tool) { _, tool in
+            if tool == .select { selectionOptionsVisible = true }
         }
     }
 
@@ -680,13 +726,23 @@ struct ChatInkToolbar: View {
 
     private func optionsPanel(for selection: ChatInkTool, in viewport: CGSize, beside bar: CGPoint,
                               barSize: CGSize, edge: InkToolbarEdge?) -> some View {
-        let side = edge?.vertical == true
+        let vertical = edge?.vertical == true
         let gap: CGFloat = 5
-        let availableWidth = viewport.width - 2 * inset - (side ? barSize.width + gap : 0)
-        let eraserWidth: CGFloat = eraserMode == .partial ? 318 : 178
-        let width = min(max(1, availableWidth), selection == .eraser ? eraserWidth : 546)
-        let stacked = selection != .eraser && width < 546
-        let height: CGFloat = stacked ? 93 : 44
+        let eraserLength: CGFloat = if vertical {
+            eraserMode == .partial ? 232 : 100
+        } else {
+            eraserMode == .partial ? 318 : 178
+        }
+        let fullLength: CGFloat = switch selection {
+        case .select: vertical ? 94 : 236
+        case .eraser: eraserLength
+        default: 546
+        }
+        let available = (vertical ? viewport.height : viewport.width) - 2 * inset
+        let length = min(max(1, available), fullLength)
+        let stacked = !vertical && selection != .eraser && selection != .select && length < fullLength
+        let width: CGFloat = vertical ? (selection == .select ? 124 : 44) : length
+        let height: CGFloat = vertical ? length : stacked ? 93 : 44
         let x = switch edge {
         case .left: bar.x + barSize.width / 2 + gap + width / 2
         case .right: bar.x - barSize.width / 2 - gap - width / 2
@@ -694,28 +750,37 @@ struct ChatInkToolbar: View {
         }
         let separation = (barSize.height + height) / 2 + gap
         let opensBelow = edge != .bottom && bar.y + separation + height / 2 <= viewport.height - inset
-        let y = side ? clamped(bar.y, from: inset + height / 2, to: viewport.height - inset - height / 2)
+        let y = vertical ? clamped(bar.y, from: inset + height / 2, to: viewport.height - inset - height / 2)
                      : bar.y + (opensBelow ? separation : -separation)
 
         return Group {
-            if selection == .eraser {
-                if width < eraserWidth {
-                    ScrollView(.horizontal) { eraserButtons }.scrollIndicators(.hidden)
+            if selection == .select {
+                selectionButtons(vertical: vertical)
+            } else if selection == .eraser {
+                if length < fullLength {
+                    ScrollView(vertical ? .vertical : .horizontal) { eraserButtons(vertical: vertical) }
+                        .scrollIndicators(.hidden)
                 } else {
-                    eraserButtons
+                    eraserButtons(vertical: vertical)
+                }
+            } else if vertical {
+                if length < fullLength {
+                    ScrollView(.vertical) { strokeOptions(vertical: true) }.scrollIndicators(.hidden)
+                } else {
+                    strokeOptions(vertical: true)
                 }
             } else if stacked {
                 VStack(spacing: gap) {
                     if width < 270 {
-                        ScrollView(.horizontal) { colorButtons }.scrollIndicators(.hidden)
-                        ScrollView(.horizontal) { widthButtons }.scrollIndicators(.hidden)
+                        ScrollView(.horizontal) { colorButtons(vertical: false) }.scrollIndicators(.hidden)
+                        ScrollView(.horizontal) { widthButtons(vertical: false) }.scrollIndicators(.hidden)
                     } else {
-                        colorButtons
-                        widthButtons
+                        colorButtons(vertical: false)
+                        widthButtons(vertical: false)
                     }
                 }
             } else {
-                strokeRow
+                strokeOptions(vertical: false)
             }
         }
         .buttonStyle(.plain)
@@ -731,7 +796,8 @@ struct ChatInkToolbar: View {
                 ForEach(ChatInkTool.allCases, id: \.self) { kind in
                     Button {
                         if tool == kind {
-                            optionsVisible.toggle()
+                            if kind == .select { selectionOptionsVisible.toggle() }
+                            else { optionsVisible.toggle() }
                         } else {
                             tool = kind
                         }
@@ -784,17 +850,40 @@ struct ChatInkToolbar: View {
         }
     }
 
-    private var strokeRow: some View {
-        HStack(spacing: 6) {
-            colorButtons
-            widthButtons
+    private func selectionButtons(vertical: Bool) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
+            ForEach(ChatSelectionMode.allCases, id: \.self) { mode in
+                Button {
+                    selectionMode = mode
+                } label: {
+                    Label(mode.title, systemImage: mode.icon)
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(selectionMode == mode ? Color.accentColor.opacity(0.22) : .clear, in: Capsule())
+                        .contentShape(Rectangle())
+                }
+                .accessibilityAddTraits(selectionMode == mode ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 3)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: vertical ? 14 : 22))
+    }
+
+    private func strokeOptions(vertical: Bool) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+        return layout {
+            colorButtons(vertical: vertical)
+            widthButtons(vertical: vertical)
         }
     }
 
-    private var eraserButtons: some View {
-        HStack(spacing: 8) {
+    private func eraserButtons(vertical: Bool) -> some View {
+        let groups = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))
+        let sizes = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return groups {
             if eraserMode == .partial {
-                HStack(spacing: 0) {
+                sizes {
                     ForEach(ChatEraserSize.allCases, id: \.self) { size in
                         Button {
                             eraserSize = size
@@ -811,20 +900,36 @@ struct ChatInkToolbar: View {
                     }
                 }
             }
-            Picker("Eraser mode", selection: $eraserMode) {
+            if vertical {
                 ForEach(ChatEraserMode.allCases, id: \.self) { mode in
-                    Text(mode.title).tag(mode)
+                    Button {
+                        eraserMode = mode
+                    } label: {
+                        Image(systemName: mode == .whole ? "eraser.fill" : "eraser")
+                            .frame(width: 44, height: 44)
+                            .background(eraserMode == mode ? Color.accentColor.opacity(0.22) : .clear, in: Capsule())
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(mode.title)
+                    .accessibilityAddTraits(eraserMode == mode ? .isSelected : [])
                 }
+            } else {
+                Picker("Eraser mode", selection: $eraserMode) {
+                    ForEach(ChatEraserMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 166)
             }
-            .pickerStyle(.segmented)
-            .frame(width: 166)
         }
-        .padding(.horizontal, 6)
+        .padding(vertical ? .vertical : .horizontal, 6)
         .background(.regularMaterial, in: Capsule())
     }
 
-    private var colorButtons: some View {
-        HStack(spacing: 0) {
+    private func colorButtons(vertical: Bool) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
             ForEach(palette, id: \.1) { name, value in
                 Button {
                     color = value
@@ -845,13 +950,14 @@ struct ChatInkToolbar: View {
                 .labelsHidden()
                 .frame(width: 44, height: 44)
         }
-        .padding(.horizontal, 3)
+        .padding(vertical ? .vertical : .horizontal, 3)
         .background(.regularMaterial, in: Capsule())
         .disabled(tool == .eraser)
     }
 
-    private var widthButtons: some View {
-        HStack(spacing: 0) {
+    private func widthButtons(vertical: Bool) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
             ForEach(ChatInkSize.allCases, id: \.self) { width in
                 Button {
                     size = width
@@ -879,7 +985,7 @@ struct ChatInkToolbar: View {
                     .presentationCompactAdaptation(.popover)
             }
         }
-        .padding(.horizontal, 3)
+        .padding(vertical ? .vertical : .horizontal, 3)
         .background(.regularMaterial, in: Capsule())
         .disabled(tool == .eraser)
     }
@@ -974,6 +1080,8 @@ struct ConversationInkStore {
     let namespace: String
     let projectID: String?
     let conversationID: String
+
+    var hasSavedDrawing: Bool { FileManager.default.fileExists(atPath: path.path) }
 
     func load() throws -> PKDrawing {
         do {

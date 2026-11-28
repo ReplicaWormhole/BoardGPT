@@ -7,6 +7,7 @@
   let entries = [];
   let previous = null;
   let focusedRequest = null;
+  let focusedAnswerRequest = null;
   let choosingDiscussion = false;
   let reportedSelection = null;
 
@@ -124,10 +125,14 @@
       open.className = "message-action";
       bubble.append(open);
     }
-    if (!archived && snapshot.inspectableMessageIDs.includes(message.id)) {
-      const inspect = button("Context used", () => post({ run: message.id }));
-      inspect.className = "message-action";
-      bubble.append(inspect);
+    if (!archived && snapshot.legacyReplySpacingIDs.includes(message.id)) {
+      const spacer = document.createElement("button");
+      spacer.className = "message-action";
+      spacer.style.visibility = "hidden";
+      spacer.disabled = true;
+      spacer.setAttribute("aria-hidden", "true");
+      spacer.textContent = "\u00a0";
+      bubble.append(spacer);
     }
     article.append(bubble);
     timeline.append(article);
@@ -219,7 +224,19 @@
     return true;
   }
 
-  window.renderTimeline = (snapshot, width) => {
+  let pendingRender = 0;
+  let latexFonts;
+  window.renderTimeline = async (snapshot, width) => {
+    const render = ++pendingRender;
+    document.documentElement.classList.toggle("latex-chat", snapshot.latexTypography);
+    if (snapshot.latexTypography) {
+      latexFonts ??= Promise.allSettled(
+        ["normal 400", "italic 400", "normal 700", "italic 700"]
+          .map(style => document.fonts.load(style + ' 19px "Latin Modern Roman"'))
+      );
+      await latexFonts;
+      if (render !== pendingRender) return;
+    }
     paperWidth = width;
     fitPage();
     const oldTop = window.scrollY;
@@ -257,7 +274,13 @@
     if (archived) addMessage(archived, true, snapshot);
     previous = snapshot;
     const target = timeline.querySelector("mark[data-focus]");
-    if (target && focusedRequest !== snapshot.focusRequest) {
+    const answer = snapshot.answerFocus;
+    const answerTarget = answer && focusedAnswerRequest !== answer.request
+      && timeline.querySelector(`article[data-message-id="${CSS.escape(answer.messageID)}"]`);
+    if (answerTarget) {
+      focusedAnswerRequest = answer.request;
+      answerTarget.scrollIntoView({ block: "start" });
+    } else if (target && focusedRequest !== snapshot.focusRequest) {
       focusedRequest = snapshot.focusRequest;
       target.scrollIntoView({ block: "center" });
     } else if (!snapshot.focus && nearBottom && latestMessageChanged) {

@@ -65,6 +65,27 @@ struct PDFMarkupTests {
         #expect(try redPixels(in: page.preview()) == 0)
     }
 
+    @Test func croppedAndMovedPDFInkReopensAndExports() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let library = PDFMarkupLibrary(namespace: "test host", projectID: "one", base: base)
+        let bytes = fixture()
+        let item = try library.add(bytes, name: "paper.pdf")
+        let ink = stroke()
+        let clipped = try #require(ink.strokes[0].clipped(to: CGRect(x: 20, y: 65, width: 40, height: 60)))
+        let edited = PKDrawing(strokes: [clipped]).transformed(using: CGAffineTransform(translationX: 85, y: 30))
+        try library.save(edited, for: item, page: 2)
+
+        let reopened = try library.drawing(for: item, page: 2)
+        #expect(reopened.strokes.count == 1)
+        #expect(reopened.bounds == edited.bounds)
+        #expect(reopened.bounds.minX > ink.bounds.maxX)
+        let pdf = try MarkupPDF(data: bytes)
+        let exported = try MarkupPDF(data: pdf.export { try library.drawing(for: item, page: $0) })
+        #expect(try redPixels(in: exported.page(1).preview()) == 0)
+        #expect(try redPixels(in: exported.page(2).preview()) > 0)
+    }
+
     private func fixture(rotation: Int = 0) -> Data {
         let size = CGRect(x: 0, y: 0, width: 200, height: 300)
         let data = UIGraphicsPDFRenderer(bounds: size).pdfData { output in

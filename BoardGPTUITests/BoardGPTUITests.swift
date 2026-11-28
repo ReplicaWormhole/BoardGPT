@@ -132,6 +132,7 @@ final class BoardGPTUITests: XCTestCase {
     func testDrawingToolbarDocksOnEveryEdge() {
         let app = XCUIApplication()
         app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
+        app.launchArguments.append("--boardgpt-ui-sample")
         app.launch()
         app.buttons["Open sample conversation"].tap()
         let draw = app.buttons["chat-ink-mode"]
@@ -168,6 +169,16 @@ final class BoardGPTUITests: XCTestCase {
             pen.tap()
             let red = app.buttons["Red ink"]
             XCTAssertTrue(red.exists)
+            let blue = app.buttons["Blue ink"]
+            XCTAssertTrue(blue.exists)
+            if vertical {
+                XCTAssertEqual(red.frame.midX, blue.frame.midX, accuracy: 2)
+                XCTAssertGreaterThan(red.frame.midY, blue.frame.midY)
+                XCTAssertEqual(red.frame.midX, pen.frame.midX + (target.dx < 0.5 ? 49 : -49), accuracy: 3)
+            } else {
+                XCTAssertEqual(red.frame.midY, blue.frame.midY, accuracy: 2)
+                XCTAssertGreaterThan(red.frame.midX, blue.frame.midX)
+            }
             red.tap()
             XCTAssertTrue(red.isSelected)
             XCTAssertEqual(pen.frame, penFrame)
@@ -249,6 +260,7 @@ final class BoardGPTUITests: XCTestCase {
         let model = app.descendants(matching: .any)["composer-model"].firstMatch
         XCTAssertTrue(model.waitForExistence(timeout: 6))
         model.tap()
+        XCTAssertFalse(app.buttons["ResOS default"].exists)
         app.buttons["Fixture Model"].tap()
         let thinking = app.descendants(matching: .any)["composer-thinking"].firstMatch
         XCTAssertTrue(thinking.waitForExistence(timeout: 5))
@@ -265,6 +277,82 @@ final class BoardGPTUITests: XCTestCase {
         composer.typeText("Explain the fixture.")
         app.buttons["Send"].tap()
         XCTAssertTrue(app.webViews.staticTexts["Model and thinking settings received."].waitForExistence(timeout: 12))
+    }
+
+    @MainActor
+    func testPersistentChatModesAndNativeActivityWithReconnection() throws {
+        guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_ACTIVITY"] == "1" else {
+            throw XCTSkip("This check requires an isolated bridge with the run activity fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-live-smoke")
+        app.launch()
+        let project = app.buttons["project-activity_fixture"]
+        XCTAssertTrue(project.waitForExistence(timeout: 12))
+        project.tap()
+        let primary = app.buttons["chat-activity_chat"]
+        let alternate = app.buttons["chat-activity_other"]
+        XCTAssertTrue(primary.waitForExistence(timeout: 8))
+        primary.tap()
+
+        let mode = app.buttons["run-permissions"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 8))
+        XCTAssertEqual(mode.label, "Agent")
+        let settings = app.buttons["composer-run-settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        XCTAssertEqual(settings.label, "Baseline Model")
+        settings.tap()
+        let models = app.descendants(matching: .any)["composer-model"].firstMatch
+        XCTAssertTrue(models.waitForExistence(timeout: 5))
+        models.tap()
+        XCTAssertFalse(app.buttons["ResOS default"].exists)
+        app.buttons["Fixture Model"].tap()
+        let done = app.buttons["Done"]
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(settings.label, "Fixture Model")
+        let send = app.buttons["Send"]
+        let restingSendY = send.frame.midY
+        let composer = app.descendants(matching: .any)["chat-composer"].firstMatch
+        composer.tap()
+        composer.typeText("Rejected agent run")
+        XCTAssertEqual(composer.value as? String, "Rejected agent run")
+        XCTAssertTrue(send.isEnabled)
+        let dismissKeyboard = app.keyboards.buttons["Hide keyboard"]
+        if dismissKeyboard.exists {
+            dismissKeyboard.tap()
+            let composerSettled = NSPredicate { _, _ in abs(send.frame.midY - restingSendY) < 2 }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: composerSettled, object: nil)],
+                                          timeout: 6), .completed)
+        }
+        send.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.staticTexts["Fixture write denied"].waitForExistence(timeout: 16))
+        XCTAssertEqual(composer.value as? String, "Rejected agent run")
+        XCTAssertEqual(mode.label, "Agent")
+        mode.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        app.buttons["Chat"].tap()
+        XCTAssertEqual(mode.label, "Chat")
+        send.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+
+        XCTAssertTrue(app.staticTexts["Command started"].waitForExistence(timeout: 12))
+        let reply = app.webViews.staticTexts["Stream resumed once."]
+        XCTAssertFalse(reply.exists)
+        app.buttons["Show run activity"].tap()
+        XCTAssertTrue(app.staticTexts["Checking the fixture."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Command finished"].waitForExistence(timeout: 15))
+        XCTAssertTrue(reply.waitForExistence(timeout: 15))
+        XCTAssertEqual(app.webViews.staticTexts.matching(identifier: "Stream resumed once.").count, 1)
+        XCTAssertFalse(app.webViews.buttons["Context used"].exists)
+        XCTAssertEqual(mode.label, "Chat")
+
+        XCTAssertTrue(alternate.exists)
+        alternate.tap()
+        XCTAssertTrue(mode.waitForExistence(timeout: 8))
+        XCTAssertEqual(mode.label, "Agent")
+        primary.tap()
+        XCTAssertTrue(mode.waitForExistence(timeout: 8))
+        XCTAssertEqual(mode.label, "Chat")
+        XCTAssertTrue(app.staticTexts["Run complete"].exists)
     }
 
     @MainActor
@@ -300,6 +388,50 @@ final class BoardGPTUITests: XCTestCase {
         sidebar.tap()
         XCTAssertTrue(chat.isHittable)
         XCTAssertEqual(composer.value as? String, "Unsent sidebar draft")
+    }
+
+    @MainActor
+    func testCompactTitlesSearchAndRecentAnswers() throws {
+        guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_RECENT_ANSWERS"] == "1" else {
+            throw XCTSkip("This check requires the recent answers bridge fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-live-smoke")
+        app.launch()
+        XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.orientation = .landscapeLeft
+
+        let project = app.buttons["project-sidebar_fixture"]
+        XCTAssertTrue(project.waitForExistence(timeout: 12))
+        project.tap()
+        let root = app.buttons["chat-sidebar_chat"]
+        XCTAssertTrue(root.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertLessThan(root.frame.height, 60)
+        let discussion = app.buttons["chat-sidebar_discussion"]
+        XCTAssertFalse(discussion.exists)
+
+        let search = app.textFields["chat-title-search"]
+        search.tap()
+        search.typeText("missing")
+        XCTAssertTrue(app.staticTexts["No matching chats"].waitForExistence(timeout: 5))
+        let clear = app.buttons["Clear search"]
+        clear.tap()
+        XCTAssertTrue(root.exists)
+        search.typeText("\u{20}nOtAtIoN")
+        XCTAssertTrue(discussion.waitForExistence(timeout: 5))
+        XCTAssertFalse(root.exists)
+        discussion.tap()
+        XCTAssertTrue(app.navigationBars["Notation discussion"].waitForExistence(timeout: 8))
+
+        app.navigationBars["Notation discussion"].buttons["Recent answers"].tap()
+        let latest = app.buttons["recent-answer-recent_fixture_reply"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 8))
+        latest.tap()
+        XCTAssertTrue(app.navigationBars["Appendix discussion"].waitForExistence(timeout: 8))
+        let timeline = app.webViews.firstMatch
+        let reply = timeline.staticTexts["The newest result is the boundary term."]
+        XCTAssertTrue(reply.waitForExistence(timeout: 8))
+        XCTAssertTrue(timeline.frame.intersects(reply.frame))
     }
 
     @MainActor
@@ -629,6 +761,82 @@ final class BoardGPTUITests: XCTestCase {
     }
 
     @MainActor
+    func testProjectFilePreviewsAndRevisionConflict() throws {
+        guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_FILE_ACTIONS"] == "1" else {
+            throw XCTSkip("This check requires the isolated file actions bridge fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-live-smoke")
+        app.launch()
+        let project = app.buttons["project-file_actions_fixture"]
+        XCTAssertTrue(project.waitForExistence(timeout: 15))
+        project.tap()
+        app.buttons["project-files"].firstMatch.tap()
+
+        let markdown = app.buttons["notes.md"]
+        XCTAssertTrue(markdown.waitForExistence(timeout: 8))
+        markdown.tap()
+        let preview = app.buttons["Preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        preview.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Fixture heading"].waitForExistence(timeout: 8))
+        app.buttons["Source"].tap()
+        app.buttons["File actions"].tap()
+        app.buttons["Edit"].tap()
+        let draft = app.textViews["project-text-draft"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 8))
+        draft.tap()
+        draft.typeText("local draft ")
+        let save = app.buttons["Save"]
+        let keyboardDismiss = app.keyboards.buttons["Hide keyboard"]
+        if keyboardDismiss.exists { keyboardDismiss.tap() }
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+
+        let review = app.buttons["Review Linux version"]
+        XCTAssertTrue(review.waitForExistence(timeout: 8))
+        XCTAssertTrue((draft.value as? String)?.contains("local draft") == true)
+        review.tap()
+        XCTAssertTrue(app.navigationBars["Linux version"].waitForExistence(timeout: 8))
+        app.buttons["Use This Revision"].tap()
+        XCTAssertTrue((draft.value as? String)?.contains("local draft") == true)
+        save.tap()
+        XCTAssertTrue(app.buttons["Preview"].waitForExistence(timeout: 8))
+        app.buttons["Done"].tap()
+
+        let source = app.buttons["paper.tex"]
+        XCTAssertTrue(source.waitForExistence(timeout: 8))
+        source.tap()
+        let compiled = app.buttons["Open compiled PDF"]
+        XCTAssertTrue(compiled.waitForExistence(timeout: 8))
+        compiled.tap()
+        XCTAssertTrue(app.buttons["Pages"].waitForExistence(timeout: 8))
+        app.buttons["PDF actions"].tap()
+        app.buttons["Save annotated PDF to project"].tap()
+        let destination = app.textFields["Project-relative PDF path"]
+        XCTAssertTrue(destination.waitForExistence(timeout: 8))
+        XCTAssertEqual(destination.value as? String, "paper annotated.pdf")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.alerts["PDF saved to project"].waitForExistence(timeout: 8))
+        app.alerts["PDF saved to project"].buttons["OK"].tap()
+        app.navigationBars["paper.pdf"].buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars["paper.pdf"].waitForNonExistence(timeout: 8))
+        app.navigationBars["paper.tex"].buttons["Done"].tap()
+
+        let image = app.buttons["figure.png"]
+        XCTAssertTrue(image.waitForExistence(timeout: 8))
+        image.tap()
+        XCTAssertTrue(app.images["Image preview"].waitForExistence(timeout: 8))
+        app.buttons["Done"].tap()
+
+        let file = app.buttons["binary.bin"]
+        XCTAssertTrue(file.waitForExistence(timeout: 8))
+        file.tap()
+        XCTAssertTrue(app.buttons["Share"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Open In"].exists)
+    }
+
+    @MainActor
     func testLiveProjectPDFMarkupAndLinkedChat() throws {
         guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_PDF"] == "1" else {
             throw XCTSkip("This check requires an isolated ResOS bridge with the PDF fixture project.")
@@ -791,8 +999,6 @@ final class BoardGPTUITests: XCTestCase {
         child.tap()
         XCTAssertTrue(app.webViews.buttons["View source"].waitForExistence(timeout: 8))
 
-        let contextButtons = app.webViews.buttons.matching(NSPredicate(format: "label == %@", "Context used"))
-        let earlierRuns = contextButtons.count
         let tag = "Stream " + UUID().uuidString.prefix(6)
         let composer = app.descendants(matching: .any)["chat-composer"].firstMatch
         composer.tap()
@@ -803,19 +1009,10 @@ final class BoardGPTUITests: XCTestCase {
             NSPredicate(format: "label MATCHES %@", "(?s).*" + tag + " [0-9]+.*")
         ).firstMatch
         XCTAssertTrue(streamedText.waitForExistence(timeout: 45))
-        XCTAssertTrue(app.buttons["Run activity"].exists, "The first line should arrive while the run is active.")
-
-        let isSaved = NSPredicate { _, _ in contextButtons.count > earlierRuns }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: isSaved, object: nil)], timeout: 65), .completed)
-        let savedContext = contextButtons.allElementsBoundByIndex.last
-        XCTAssertTrue(savedContext?.exists == true)
-        savedContext?.tap()
-        XCTAssertTrue(app.navigationBars["Run details"].waitForExistence(timeout: 8))
-        let budget = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@", "Text budget")
-        ).firstMatch
-        XCTAssertTrue(budget.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["Source passage"].exists || app.staticTexts["Source passage"].exists)
+        XCTAssertTrue(app.staticTexts["Running on Linux"].exists, "The first line should arrive while the run is active.")
+        XCTAssertTrue(app.staticTexts["Running on Linux"].waitForNonExistence(timeout: 65))
+        XCTAssertTrue(streamedText.exists)
+        XCTAssertFalse(app.webViews.buttons["Context used"].exists)
     }
 
     @MainActor

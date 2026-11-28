@@ -48,6 +48,48 @@ struct BoardGPTTests {
         #expect(large.width > medium.width)
     }
 
+    @Test func clippingInkPreservesItsTransformAndPreviouslyCroppedEdges() throws {
+        let points = [CGPoint(x: 0, y: 10), CGPoint(x: 50, y: 10), CGPoint(x: 100, y: 10)]
+            .enumerated().map { index, location in
+                PKStrokePoint(location: location, timeOffset: Double(index) / 10,
+                              size: CGSize(width: 6, height: 6), opacity: 1, force: 1, azimuth: 0, altitude: 1)
+            }
+        let stroke = PKStroke(ink: PKInk(.pen, color: .black),
+                              path: PKStrokePath(controlPoints: points, creationDate: .now),
+                              transform: CGAffineTransform(translationX: 100, y: 30),
+                              mask: nil, randomSeed: 42)
+        let crop = CGRect(x: 120, y: 20, width: 50, height: 40)
+        let clipped = try #require(stroke.clipped(to: crop))
+        #expect(clipped.transform == stroke.transform)
+        #expect(clipped.randomSeed == stroke.randomSeed)
+        #expect(clipped.renderBounds.minX >= crop.minX - 1)
+        #expect(clipped.renderBounds.maxX <= crop.maxX + 1)
+
+        let reopened = try PKDrawing(data: PKDrawing(strokes: [clipped]).dataRepresentation()).strokes[0]
+        let croppedAgain = try #require(reopened.clipped(to: CGRect(x: 115, y: 20, width: 30, height: 40)))
+        #expect(croppedAgain.renderBounds.minX >= crop.minX - 1)
+        #expect(croppedAgain.renderBounds.maxX <= 146)
+        #expect(reopened.clipped(to: CGRect(x: 180, y: 20, width: 10, height: 40)) == nil)
+
+        let diagonal = PKDrawing(strokes: [stroke])
+            .transformed(using: CGAffineTransform(rotationAngle: .pi / 4)).strokes[0]
+        let emptyCorner = CGRect(x: diagonal.renderBounds.minX, y: diagonal.renderBounds.maxY - 10,
+                                 width: 10, height: 10)
+        #expect(diagonal.clipped(to: emptyCorner) == nil)
+
+        let lasso = CGMutablePath()
+        lasso.addLines(between: [
+            CGPoint(x: 100, y: 20), CGPoint(x: 220, y: 20), CGPoint(x: 220, y: 30),
+            CGPoint(x: 125, y: 30), CGPoint(x: 125, y: 80), CGPoint(x: 100, y: 80),
+        ])
+        lasso.closeSubpath()
+        #expect(stroke.clipped(to: lasso) != nil)
+        let inCutout = PKDrawing(strokes: [stroke])
+            .transformed(using: CGAffineTransform(translationX: 35, y: 10)).strokes[0]
+        #expect(lasso.boundingBoxOfPath.intersects(inCutout.renderBounds))
+        #expect(inCutout.clipped(to: lasso) == nil)
+    }
+
     @Test func example() async throws {
         // Write your test here and use APIs like `#expect(...)` to check expected conditions.
     }

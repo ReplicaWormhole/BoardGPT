@@ -1,8 +1,26 @@
 # Next BoardGPT iPad session
 
-- Verify on the iPad that pinch-to-zoom enlarges equations and handwritten ink together and keeps ink aligned while zooming and panning. The working tree already contains the zoom implementation.
-- Fix the unresponsive Pencil options reported on a physical iPad running build 5. Verify on the device that tapping a tool opens its options and that selecting a color, width, or eraser setting visibly changes the active tool.
-- **Live run activity.** First, prototype a native SwiftUI view driven by the existing ResOS run stream. Check whether it can give timely updates before the answer starts and resume after reconnecting. The bridge already carries run status and recent activity labels. Check which progress updates it can supply and how an inline view would interact with scrolling and Pencil ink in the current WebKit timeline. Use the ChatGPT app as a reference for short progress updates and compact, expandable activity such as reading files or running commands.
-- Remove the per-reply **Context used** action and its saved-input display from the BoardGPT chat UI. Keep composer attachment previews and saved run inputs for existing retry behavior.
-- Rename the composer modes to **Agent** and **Chat**. Default to **Agent** in chats where ResOS allows project writes. Remember the selected mode per chat until the user changes it, including after sending a message and reopening the chat. **Chat** remains read-only, and **Agent** requires authorization from ResOS.
-- Remove **ResOS default** from the model picker. Show the actual models from the ResOS catalog by name and send the selected model explicitly.
+- [x] Verify pinch-to-zoom and the original Pencil options fix on iPad.
+- [x] Align tool options with the docked toolbar on every edge.
+- [x] Show expandable, native SwiftUI run activity above the composer and remove the per-reply saved-input display.
+- [x] Use **Agent** and **Chat** modes. Default to **Agent** where ResOS authorizes project writes and remember the choice per chat.
+- [x] List available models by name and send the selected model ID explicitly.
+- [ ] Verify the side-docked options and live activity on a physical, paired iPad.
+- [x] Use Latin Modern Roman for LaTeX-style chat prose and preserve the layout of previously annotated chats.
+- [ ] Bring the ChatGPT app's Codex interaction flow to the ResOS desktop chat first, then expose it to BoardGPT through the bridge. Keep the composer usable during a run so users can steer the active turn or queue a follow-up for the next turn. Show which messages were sent as steering and which are queued. Surface Codex questions and approval requests in the originating chat and let users respond within the run's project permissions. Restore queued messages and pending requests after reconnecting.
+- [ ] Let users rename a chat from within the chat view.
+- [ ] Add a page overview button at the top right of the chat. Open a scrollable thumbnail sidebar that highlights the current page and lets users tap any page to jump to it.
+- [ ] Add a PDF export action at the top right of the chat. Export the full chat, including visible ink annotations, and open the standard iPadOS share sheet for destinations such as Save to Files, AirDrop, and Mail when available.
+
+## Project files and documents
+
+See [Project files and documents](SPEC.md#project-files-and-documents) for the reader behavior and file requirements.
+
+- [ ] Verify full-screen reading, Apple Pencil markup, and linked-PDF reopening on a physical, paired iPad.
+- [x] Add rendered Markdown alongside source, links from LaTeX source to available compiled PDFs, and zoomable image previews.
+- [x] Add **Share** and **Open In** for other file formats once ResOS can download them through the bridge.
+- [x] Add explicit **Edit** and **Save** for text files. ResOS checks write permissions and the file revision, and BoardGPT preserves the draft if the Linux file changes.
+- [x] Let authorized users save an annotated PDF as a new project file.
+- [x] Define PDF page extraction and reordering.
+- [x] Define project file rename and move.
+- [ ] Roll out the updated ResOS bridge before using file downloads and project saves on the paired iPad.

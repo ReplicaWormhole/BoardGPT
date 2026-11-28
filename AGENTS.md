@@ -10,6 +10,7 @@
 ## BoardGPT and ResOS
 
 - Use [SPEC.md](SPEC.md) for product behavior and the [ResOS bridge](RESOS-BRIDGE.md) and [discussion bridge](DISCUSSIONS-BRIDGE.md) for wire contracts.
+- Before implementing any feature, update [SPEC.md](SPEC.md) and any other affected documentation, including bridge contracts when applicable, to describe the intended behavior.
 - Preserve existing notebooks and compatibility with older bridge versions. When changing the contract, update the affected fixture and check both sides of the interface.
 
 ## Security
@@ -21,6 +22,7 @@
 ## Verification and review
 
 - Before handing off a code change, review the diff against the request. Remove incidental edits and check the normal workflow and the failure case being fixed.
+- After implementing a feature, check the finished behavior against the spec and all affected documentation. Resolve any discrepancies before handing off the change.
 - Run the relevant test suites and cover success, failure, and recovery paths. Add a focused regression test when existing tests miss the failure. For security-sensitive changes, test denied access and invalid input alongside the successful path.
 - Run the full automated suite before release. Verify cross-repo changes end to end against ResOS. Use a physical iPad when the behavior depends on Apple Pencil, device lifecycle, or the live ResOS connection.
 - In a requested code review, lead with actionable findings in severity order. Give a file and line, the conditions that trigger the issue, and its impact. Say when there are no findings and identify any material verification gaps.

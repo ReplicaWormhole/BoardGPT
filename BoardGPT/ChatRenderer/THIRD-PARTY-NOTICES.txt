@@ -1,3 +1,8 @@
+Latin Modern Roman 10 (regular, italic, bold, bold italic)
+Copyright 2003–2021 B. Jackowski and J.M. Nowacki
+Source: https://ctan.org/pkg/lm
+License: LATIN-MODERN-LICENSE.txt
+
 Third-party notices for the BoardGPT chat renderer
 
 ------------------------------------------------------------

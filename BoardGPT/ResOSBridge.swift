@@ -11,6 +11,18 @@ struct BridgeChat: Decodable, Hashable, Identifiable {
     let parentId: String?
 }
 
+struct BridgeRecentAnswer: Decodable, Identifiable {
+    let projectId: String
+    let projectName: String
+    let conversationId: String
+    let conversationTitle: String
+    let messageId: String
+    let finishedAt: Date
+    let preview: String
+
+    var id: [String] { [projectId, conversationId, messageId] }
+}
+
 struct BridgeFileEntry: Decodable, Identifiable {
     enum Kind: String, Decodable, Identifiable {
         case directory, file
@@ -26,6 +38,7 @@ struct BridgeFileEntry: Decodable, Identifiable {
 
 struct BridgeFileContents: Decodable {
     let text: String
+    let revision: String?
 }
 
 struct BridgeConversation: Decodable {
@@ -120,22 +133,6 @@ struct BridgeRunEvent: Decodable {
     let text: String
 }
 
-struct BridgeRunContext: Decodable {
-    struct Entry: Decodable {
-        let question: String
-        let answer: String?
-        let quote: String?
-    }
-
-    let entries: [Entry]
-    let input: String
-    let usedBytes: Int
-    let limitBytes: Int
-    let omittedCount: Int
-    let hasImage: Bool
-    let model: String?
-}
-
 struct BridgeModel: Decodable, Identifiable {
     let id: String
     let label: String
@@ -225,6 +222,13 @@ struct ResOSBridge {
         try await load(["v1", "projects", project, "conversations"])
     }
 
+    func recentAnswers() async throws -> [BridgeRecentAnswer] {
+        let (data, _) = try await request(["v1", "recent-answers"])
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        return try decoder.decode([BridgeRecentAnswer].self, from: data)
+    }
+
     func createChat(id: String, project: String) async throws -> BridgeChat {
         try await load(["v1", "projects", project, "conversations"], body: JSONEncoder().encode(["id": id]))
     }
@@ -251,9 +255,33 @@ struct ResOSBridge {
         try await load(["v1", "projects", project, "workspace-file"], relativePath: path)
     }
 
+    func saveFile(project: String, path: String, revision: String, text: String) async throws -> String {
+        struct Saved: Decodable { let revision: String }
+        let body = try JSONEncoder().encode(["revision": revision, "text": text])
+        let result: Saved = try await load(["v1", "projects", project, "workspace-file"],
+                                           body: body, relativePath: path)
+        return result.revision
+    }
+
+    func savePDF(project: String, path: String, data: Data) async throws {
+        guard data.count <= PDFMarkupLibrary.maxBytes else { throw PDFMarkupError.tooLarge }
+        let (response, _) = try await request(["v1", "projects", project, "workspace-pdf"],
+                                               body: data, contentType: "application/pdf", relativePath: path)
+        _ = try JSONDecoder().decode(BridgeFileEntry.self, from: response)
+    }
+
+    func downloadFile(project: String, path: String) async throws -> Data {
+        try await downloadWorkspaceFile(project: project, path: path, route: "workspace-download",
+                                        mimeType: "application/octet-stream")
+    }
+
     func pdf(project: String, path: String) async throws -> Data {
-        let request = try makeRequest(["v1", "projects", project, "workspace-pdf"],
-                                      accept: "application/pdf", relativePath: path)
+        try await downloadWorkspaceFile(project: project, path: path, route: "workspace-pdf",
+                                        mimeType: "application/pdf")
+    }
+
+    private func downloadWorkspaceFile(project: String, path: String, route: String, mimeType: String) async throws -> Data {
+        let request = try makeRequest(["v1", "projects", project, route], accept: mimeType, relativePath: path)
         let (url, response) = try await session.download(for: request)
         defer { try? FileManager.default.removeItem(at: url) }
         guard let http = response as? HTTPURLResponse else { throw BridgeError.invalidResponse }
@@ -263,11 +291,13 @@ struct ResOSBridge {
             let data = try file.read(upToCount: 4096) ?? Data()
             throw BridgeError.rejected(http.statusCode, (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error)
         }
-        guard http.mimeType == "application/pdf" else { throw BridgeError.invalidResponse }
+        guard http.mimeType == mimeType else { throw BridgeError.invalidResponse }
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let data = try file.read(upToCount: PDFMarkupLibrary.maxBytes + 1) ?? Data()
-        guard data.count <= PDFMarkupLibrary.maxBytes else { throw PDFMarkupError.tooLarge }
+        guard data.count <= PDFMarkupLibrary.maxBytes else {
+            throw BridgeError.rejected(413, "Files can be up to 32 MiB.")
+        }
         return data
     }
 
@@ -323,10 +353,6 @@ struct ResOSBridge {
         )
     }
 
-    func runContext(project: String, chat: String, run: String) async throws -> BridgeRunContext {
-        try await load(["v1", "projects", project, "conversations", chat, "runs", run, "context"])
-    }
-
     func streamRun(
         project: String, chat: String, run id: String,
         onEvent: @MainActor (BridgeRunEvent) -> Void
@@ -369,9 +395,10 @@ struct ResOSBridge {
     }
 
     private func request(
-        _ path: [String], body: Data? = nil, accept: String = "application/json", relativePath: String? = nil
+        _ path: [String], body: Data? = nil, accept: String = "application/json",
+        contentType: String = "application/json", relativePath: String? = nil
     ) async throws -> (Data, HTTPURLResponse) {
-        let request = try makeRequest(path, body: body, accept: accept, relativePath: relativePath)
+        let request = try makeRequest(path, body: body, accept: accept, contentType: contentType, relativePath: relativePath)
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw BridgeError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
@@ -382,7 +409,8 @@ struct ResOSBridge {
     }
 
     private func makeRequest(
-        _ path: [String], body: Data? = nil, accept: String, relativePath: String? = nil
+        _ path: [String], body: Data? = nil, accept: String,
+        contentType: String = "application/json", relativePath: String? = nil
     ) throws -> URLRequest {
         guard path.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy(Self.isPathByte) }) else {
             throw BridgeError.invalidResponse
@@ -400,7 +428,7 @@ struct ResOSBridge {
         request.setValue(accept, forHTTPHeaderField: "Accept")
         if let body {
             request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
         return request

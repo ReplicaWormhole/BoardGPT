@@ -3,6 +3,11 @@ import SwiftUI
 import WebKit
 
 struct ChatTimeline: UIViewRepresentable {
+    struct AnswerFocus: Encodable, Equatable {
+        let messageID: String
+        let request = UUID()
+    }
+
     struct Snapshot: Encodable, Equatable {
         let messages: [BridgeMessage]
         let discussions: [BridgeDiscussion]
@@ -10,9 +15,11 @@ struct ChatTimeline: UIViewRepresentable {
         let source: BridgeAnchor?
         let focus: BridgeAnchor?
         let focusRequest: UUID
+        let answerFocus: AnswerFocus?
         let archivedMessage: BridgeMessage?
         let activeMessageIDs: [String]
-        let inspectableMessageIDs: [String]
+        let legacyReplySpacingIDs: [String]
+        let latexTypography: Bool
     }
 
     let snapshot: Snapshot
@@ -32,7 +39,6 @@ struct ChatTimeline: UIViewRepresentable {
     let onSource: (BridgeAnchor) -> Void
     let onRefresh: () async -> Void
     let onImage: (String) -> Void
-    let onRun: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -72,7 +78,6 @@ struct ChatTimeline: UIViewRepresentable {
         context.coordinator.onSource = onSource
         context.coordinator.onRefresh = onRefresh
         context.coordinator.onImage = onImage
-        context.coordinator.onRun = onRun
         context.coordinator.snapshot = snapshot
         context.coordinator.render(in: page.webView)
         if let addPaperRequest, context.coordinator.addPaperRequest != addPaperRequest {
@@ -97,7 +102,6 @@ struct ChatTimeline: UIViewRepresentable {
         var onSource: ((BridgeAnchor) -> Void)?
         var onRefresh: (() async -> Void)?
         var onImage: ((String) -> Void)?
-        var onRun: ((String) -> Void)?
         private var ready = false
         private var rendered: Snapshot?
 
@@ -126,7 +130,7 @@ struct ChatTimeline: UIViewRepresentable {
                   let payload = try? JSONSerialization.jsonObject(with: data) else { return }
             rendered = snapshot
             view.callAsyncJavaScript(
-                "window.renderTimeline(snapshot, paperWidth)",
+                "await window.renderTimeline(snapshot, paperWidth)",
                 arguments: ["snapshot": payload, "paperWidth": ChatPage.paperWidth],
                 in: nil,
                 in: .page
@@ -148,8 +152,6 @@ struct ChatTimeline: UIViewRepresentable {
             if let id = body["image"] as? String,
                snapshot.messages.contains(where: { $0.id == id && $0.imageId != nil }) {
                 onImage?(id)
-            } else if let id = body["run"] as? String, snapshot.inspectableMessageIDs.contains(id) {
-                onRun?(id)
             } else if !snapshot.canDiscuss {
                 return
             } else if body["viewSource"] as? Bool == true, let source = snapshot.source {
@@ -260,6 +262,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
             let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: origin, ty: 0)
             if drawingTransform != transform {
                 applyingDrawing = true
+                canvas.clearInkSelection()
                 canvas.drawing = drawing.transformed(using: transform)
                 drawingTransform = transform
                 applyingDrawing = false
@@ -347,9 +350,11 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         canvas.onPencilTap = canvas.isUserInteractionEnabled ? onPencilTap : nil
         canvas.isAccessibilityElement = canvas.isUserInteractionEnabled
         canvas.accessibilityElementsHidden = !canvas.isUserInteractionEnabled
+        let selecting = canvas.isUserInteractionEnabled && style.tool == .select
+        canvas.configureSelection(selecting ? style.selectionMode : nil)
         if canvas.isUserInteractionEnabled {
             canvas.drawingPolicy = fingerInk ? .anyInput : .pencilOnly
-            canvas.panGestureRecognizer.minimumNumberOfTouches = fingerInk ? 2 : 1
+            canvas.panGestureRecognizer.minimumNumberOfTouches = fingerInk || selecting ? 2 : 1
             if activeStyle != style {
                 activeStyle = style
                 canvas.apply(style)
@@ -357,7 +362,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         }
         if let previous = self.undoRequest, undoRequest != previous {
             DispatchQueue.main.async { [weak self] in
-                self?.canvas.undoManager?.undo()
+                self?.canvas.undoInk()
                 self?.reportUndoAvailability()
             }
         }

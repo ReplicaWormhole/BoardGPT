@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct RepositoryFilesView: View {
     @Environment(\.dismiss) private var dismiss
@@ -31,7 +32,14 @@ struct RepositoryFilesView: View {
                     if entry.kind == .directory {
                         folders.append(entry.name)
                     } else {
-                        preview = RepositoryFile(name: entry.name, id: (folders + [entry.name]).joined(separator: "/"))
+                        let sourceName = entry.name as NSString
+                        let compiled = sourceName.pathExtension.lowercased() == "tex" ? entries?.first {
+                            let candidate = $0.name as NSString
+                            return $0.kind == .file && candidate.pathExtension.lowercased() == "pdf"
+                                && candidate.deletingPathExtension == sourceName.deletingPathExtension
+                        } : nil
+                        preview = RepositoryFile(name: entry.name, id: (folders + [entry.name]).joined(separator: "/"),
+                                                 compiledPDF: compiled.map { (folders + [$0.name]).joined(separator: "/") })
                     }
                 } label: {
                     Label(entry.name, systemImage: entry.kind == .directory ? "folder" : "doc.text")
@@ -97,7 +105,7 @@ struct RepositoryFilesView: View {
                 }
             }
         }
-        .fullScreenCover(item: $preview) { file in
+        .fullScreenCover(item: $preview, onDismiss: { Task { await load() } }) { file in
             if let projectID {
                 if (file.name as NSString).pathExtension.lowercased() == "pdf" {
                     ProjectPDFPreview(host: host, projectID: projectID, path: file.id, name: file.name)
@@ -194,6 +202,11 @@ private struct CreateWorkspaceEntryView: View {
 private struct RepositoryFile: Identifiable {
     let name: String
     let id: String
+    let compiledPDF: String?
+
+    var fileExtension: String { (name as NSString).pathExtension.lowercased() }
+    var isMarkdown: Bool { ["md", "markdown", "mdown"].contains(fileExtension) }
+    var isImage: Bool { UTType(filenameExtension: fileExtension)?.conforms(to: .image) == true }
 }
 
 private struct RepositoryFilePreview: View {
@@ -203,6 +216,22 @@ private struct RepositoryFilePreview: View {
     let file: RepositoryFile
 
     @State private var text: String?
+    @State private var revision: String?
+    @State private var rendered = false
+    @State private var showCompiled = false
+    @State private var canDownload = false
+    @State private var canEdit = false
+    @State private var image: UIImage?
+    @State private var transfer: ProjectFileTransfer?
+    @State private var openIn: URL?
+    @State private var downloading = false
+    @State private var draft: String?
+    @State private var saving = false
+    @State private var confirmDiscard = false
+    @State private var conflict = false
+    @State private var latest: BridgeFileContents?
+    @State private var showLatest = false
+    @State private var operationError: String?
     @State private var selection: ComposerDocument?
     @State private var error: String?
     @State private var attempt = 0
@@ -218,7 +247,28 @@ private struct RepositoryFilePreview: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let text {
+                if let image {
+                    ProjectImagePreview(image: image)
+                } else if draft != nil {
+                    VStack(spacing: 0) {
+                        if conflict {
+                            Button("Review Linux version", systemImage: "arrow.clockwise") {
+                                Task { await reviewLatest() }
+                            }
+                            .padding()
+                            .accessibilityHint("Your draft is still open.")
+                        }
+                        TextEditor(text: Binding(get: { draft ?? "" }, set: { draft = $0 }))
+                            .font(.body.monospaced())
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .padding(8)
+                            .accessibilityIdentifier("project-text-draft")
+                            .disabled(saving)
+                    }
+                } else if let text, rendered {
+                    ProjectMarkdownPreview(text: text)
+                } else if let text {
                     VStack(spacing: 0) {
                         if finding {
                             HStack {
@@ -240,13 +290,20 @@ private struct RepositoryFilePreview: View {
                         ProjectSourceReader(text: text, match: match) { range in
                             selection = excerpt(in: text, range: range)
                         }
+                        .id(revision)
                     }
                 } else if let error {
                     ContentUnavailableView {
-                        Label("Can’t open file", systemImage: "doc")
+                        Label(canDownload ? "File preview unavailable" : "Can’t open file", systemImage: "doc")
                     } description: {
                         Text(error)
                     } actions: {
+                        if canDownload {
+                            Button("Share", systemImage: "square.and.arrow.up") { Task { await prepareTransfer(forOpening: false) } }
+                                .disabled(downloading)
+                            Button("Open In", systemImage: "arrow.up.forward.app") { Task { await prepareTransfer(forOpening: true) } }
+                                .disabled(downloading)
+                        }
                         Button("Retry") { attempt += 1 }
                     }
                 } else {
@@ -257,19 +314,109 @@ private struct RepositoryFilePreview: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }.disabled(openingChat)
+                    if draft != nil {
+                        Button("Cancel") {
+                            if draft == text { draft = nil }
+                            else { confirmDiscard = true }
+                        }
+                        .disabled(saving)
+                    } else {
+                        Button("Done") { dismiss() }.disabled(openingChat || downloading)
+                    }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if text != nil {
-                        Button("Find in file", systemImage: "magnifyingglass") { finding.toggle() }
-                    }
-                    if let selection {
-                        Button("Ask about selection", systemImage: "text.bubble") {
-                            Task { await ask(about: selection) }
+                    if draft != nil {
+                        Button(saving ? "Saving…" : "Save") { Task { await save() } }
+                            .disabled(saving || conflict || draft == text)
+                    } else {
+                        if file.isMarkdown, text != nil {
+                            Button(rendered ? "Source" : "Preview", systemImage: rendered ? "chevron.left.forwardslash.chevron.right" : "doc.richtext") {
+                                selection = nil
+                                rendered.toggle()
+                            }
                         }
-                        .disabled(openingChat)
+                        if file.compiledPDF != nil {
+                            Button("Open compiled PDF", systemImage: "doc.richtext") { showCompiled = true }
+                        }
+                        if text != nil, !rendered {
+                            Button("Find in file", systemImage: "magnifyingglass") { finding.toggle() }
+                        }
+                        if let selection, !rendered {
+                            Button("Ask about selection", systemImage: "text.bubble") {
+                                Task { await ask(about: selection) }
+                            }
+                            .disabled(openingChat)
+                        }
+                        if (canDownload && (image != nil || text != nil)) || (canEdit && revision != nil) {
+                            Menu("File actions", systemImage: "ellipsis.circle") {
+                                if canEdit, revision != nil, let text {
+                                    Button("Edit", systemImage: "pencil") { draft = text }
+                                }
+                                if canDownload, image != nil || text != nil {
+                                    Button("Share", systemImage: "square.and.arrow.up") {
+                                        Task { await prepareTransfer(forOpening: false) }
+                                    }
+                                    Button("Open In", systemImage: "arrow.up.forward.app") {
+                                        Task { await prepareTransfer(forOpening: true) }
+                                    }
+                                }
+                            }
+                            .disabled(downloading)
+                        }
                     }
                 }
+            }
+            .background(ProjectOpenIn(file: $openIn) {
+                operationError = "No installed app can open this file. Try Share to save a copy."
+            })
+            .fullScreenCover(isPresented: $showCompiled) {
+                if let path = file.compiledPDF {
+                    ProjectPDFPreview(host: host, projectID: projectID, path: path, name: (path as NSString).lastPathComponent)
+                }
+            }
+            .sheet(item: $transfer) { ProjectActivitySheet(file: $0.url) }
+            .sheet(isPresented: $showLatest) {
+                NavigationStack {
+                    if let latest {
+                        ProjectSourceReader(text: latest.text, match: nil, onSelection: { _ in })
+                            .navigationTitle("Linux version")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("Back to Draft") { showLatest = false }
+                                }
+                                ToolbarItem(placement: .confirmationAction) {
+                                    Button("Use This Revision") {
+                                        text = latest.text
+                                        revision = latest.revision
+                                        conflict = false
+                                        showLatest = false
+                                    }
+                                    .disabled(latest.revision == nil)
+                                }
+                            }
+                            .safeAreaInset(edge: .top) {
+                                Text("Review this version before merging changes into your draft. Saving replaces this revision.")
+                                    .font(.footnote)
+                                    .padding()
+                            }
+                    }
+                }
+            }
+            .confirmationDialog("Discard this draft?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                Button("Discard Draft", role: .destructive) {
+                    if conflict { attempt += 1 }
+                    draft = nil
+                    conflict = false
+                }
+                Button("Keep Editing", role: .cancel) {}
+            }
+            .alert("File action failed", isPresented: Binding(
+                get: { operationError != nil }, set: { if !$0 { operationError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(operationError ?? "")
             }
             .navigationDestination(isPresented: $showChat) {
                 ConversationView(host: host, projectID: projectID, chatID: chatID, initialDocument: chatAttachment)
@@ -282,14 +429,78 @@ private struct RepositoryFilePreview: View {
                 Text(error ?? "")
             }
         }
-        .interactiveDismissDisabled(openingChat)
-        .task(id: attempt) {
-            error = nil
-            do {
-                text = try await host.file(project: projectID, path: file.id).text
-            } catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
+        .interactiveDismissDisabled(openingChat || draft != nil)
+        .task {
+            canEdit = (try? await host.projectFeatures(projectID).contains("workspaceEdit")) == true
+        }
+        .task(id: attempt) { await load() }
+    }
+
+    private func load() async {
+        error = nil
+        if !canDownload {
+            canDownload = (try? await host.features().contains("workspaceDownload")) == true
+        }
+        do {
+            if file.isImage, canDownload {
+                let data = try await host.downloadFile(project: projectID, path: file.id)
+                try Task.checkCancellation()
+                image = try await Task.detached(priority: .userInitiated) {
+                    try ProjectImagePreview.decode(data)
+                }.value
+            } else {
+                let contents = try await host.file(project: projectID, path: file.id)
+                try Task.checkCancellation()
+                text = contents.text
+                revision = contents.revision
             }
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    private func prepareTransfer(forOpening: Bool) async {
+        guard !downloading else { return }
+        downloading = true
+        defer { downloading = false }
+        do {
+            let data = try await host.downloadFile(project: projectID, path: file.id)
+            try Task.checkCancellation()
+            let url = try ProjectFileTransfer.stage(data, name: file.name)
+            if forOpening { openIn = url }
+            else { transfer = ProjectFileTransfer(url: url) }
+        } catch {
+            operationError = error.localizedDescription
+        }
+    }
+
+    private func save() async {
+        guard let draft, let revision, !saving, !conflict else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            self.revision = try await host.saveFile(project: projectID, path: file.id, revision: revision, text: draft)
+            text = draft
+            self.draft = nil
+            selection = nil
+            match = nil
+            searchMessage = nil
+        } catch BridgeError.rejected(409, _) {
+            conflict = true
+        } catch {
+            operationError = error.localizedDescription
+        }
+    }
+
+    private func reviewLatest() async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            latest = try await host.file(project: projectID, path: file.id)
+            showLatest = true
+        } catch {
+            operationError = error.localizedDescription
         }
     }
 

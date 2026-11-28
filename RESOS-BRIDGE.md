@@ -27,6 +27,8 @@ Treat identifiers as opaque ASCII strings containing letters, digits, underscore
 
 A conversation snapshot contains `id`, `title`, `messages` in reading order, and `runs`. The [bridge fixture](BoardGPT/BridgeFixture.json) shows the exact JSON. Message `source` is the original UTF-8 text, including Markdown or LaTeX delimiters. Each message includes `id`, `revisionId`, and `role`, which is either `user` or `assistant`.
 
+`GET /v1/recent-answers` is a read-only list of up to 50 dated, completed replies across projects the bearer token can read, including discussions. Results are newest first. Each [recent-answer entry](BoardGPTTests/RecentAnswersFixture.json) has a Unix timestamp in seconds and a preview of up to 240 UTF-16 code units. Older bridges return 404. Hosts that implement the route advertise `recentAnswers`.
+
 ### Creating projects and chats
 
 - With `addProject`, `POST /v1/projects` accepts `{"path":"research/notes"}` and returns the registered `{id,name}` with status 200. ResOS explicitly enables this capability for its owner pairing and a configured Linux directory. Absolute paths and paths relative to that directory are accepted only if the resolved folder is a Git checkout inside the configured directory. Registration reuses the project ID for the same checkout, keeps the files in place, and returns no filesystem path.
@@ -45,13 +47,18 @@ In the ResOS adapter, project IDs and names come from the project registry. Flat
 
 POST accepts `{"requestId":"ios-generated-uuid","source":"Question text"}`. Accepting a request creates the user message and a durable run in ResOS. Use existing notebook and job storage. Bind the run to the selected project and apply ResOS's Codex Ask permissions. Preserve the source string.
 
+- With `workspaceDownload`, `GET /v1/projects/{projectId}/workspace-download?path=…` returns up to 32 MiB of original regular-file bytes as `application/octet-stream`. It uses the same project scope and containment rules as previews.
+- Text reads include a `revision` containing the SHA-256 digest of the UTF-8 bytes. With the project's `workspaceEdit` capability, `POST .../workspace-file?path=…` accepts `{revision,text}` for existing files up to 4 MiB and returns `{revision}`. A stale revision returns 409 and preserves the file on Linux. Older bridges can continue returning just `{text}`.
+- With the project's `workspaceSavePDF` capability, `POST .../workspace-pdf?path=…` accepts a PDF body up to 32 MiB with `Content-Type: application/pdf`. It creates a new file in an existing project directory and returns its entry with status 201. A destination collision returns 409. Both write routes require the existing project write grant.
+
+
 ### Model and thinking settings
 
-With `runModelSettings`, an authenticated `GET /v1/projects/{projectId}/models` returns `{models}` for an accessible Codex project. Each model reports its `id`, `label`, `efforts`, optional `defaultEffort`, and `isDefault`. A run may include a `model` and an optional `effort` drawn from that model's catalog. Omit both to use the existing runtime defaults. ResOS validates the selection, retains it in the saved run, and uses it when checking request ID replays. The route still determines Ask or Edit permissions.
+With `runModelSettings`, an authenticated `GET /v1/projects/{projectId}/models` returns `{models}` for an accessible Codex project. Each model reports its `id`, `label`, `efforts`, optional `defaultEffort`, and `isDefault`. A run may include a `model` and an optional `effort` drawn from that model's catalog. Omit both to use the existing runtime defaults. ResOS validates the selection, retains it in the saved run, and uses it when checking request ID replays. The route determines read-only or project write permissions.
 
 ### Project write runs
 
-ResOS enables `projectWriteRuns` for its owner pairing when `RESOS_BRIDGE_WRITE_ROOTS` lists approved Linux directories and the bridge uses Codex. `GET /v1/projects/{projectId}/capabilities` reports the capability only for a registered, available project within those directories. The composer defaults to **Ask**. Selecting **Edit project** applies to the next message and switches its submission to `POST /v1/projects/{projectId}/conversations/{conversationId}/runs/write`. The server rejects disabled writes and treats the permission as part of the saved request, including retries.
+ResOS enables `projectWriteRuns` for its owner pairing when `RESOS_BRIDGE_WRITE_ROOTS` lists approved Linux directories and the bridge uses Codex. `GET /v1/projects/{projectId}/capabilities` reports the capability only for a registered, available project within those directories. BoardGPT's **Agent** mode submits to `POST /v1/projects/{projectId}/conversations/{conversationId}/runs/write`. **Chat** uses the read-only route. The server rejects disabled writes and treats the permission as part of the saved request, including retries.
 
 The write route allows changes inside the project. The Codex command sandbox disables network access and escalation. A write-enabled job reports `projectWrite: true` in run snapshots and events. `POST /v1/projects/{projectId}/conversations/{conversationId}/runs/{runId}/stop` stops that write job in the same conversation. Stopping a run retains changes it already made.
 

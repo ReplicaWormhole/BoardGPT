@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline'; img-src data:;">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline'; font-src 'self' file:; img-src data:;">
 <title>Conversation messages</title>
 <style>
   :root { color-scheme: light dark; font: 16px system-ui; -webkit-text-size-adjust: none; }
@@ -14,7 +14,13 @@
   article[data-role="user"] .message { background: light-dark(#e8eef4, #243243); border-radius: 12px; }
   .author { color: light-dark(#56616b, #c0c5cf); font: 12px system-ui; margin-bottom: 4px; }
   .empty { color: GrayText; text-align: center; }
+  @font-face { font-family: "Latin Modern Roman"; src: url(lmroman10-regular.otf) format("opentype"); }
+  @font-face { font-family: "Latin Modern Roman"; src: url(lmroman10-italic.otf) format("opentype"); font-style: italic; }
+  @font-face { font-family: "Latin Modern Roman"; src: url(lmroman10-bold.otf) format("opentype"); font-weight: 700; }
+  @font-face { font-family: "Latin Modern Roman"; src: url(lmroman10-bolditalic.otf) format("opentype"); font-weight: 700; font-style: italic; }
   .chat-rich { overflow-wrap: anywhere; }
+  .latex-chat .chat-rich { font: 19px/1.48 "Latin Modern Roman", Georgia, serif; }
+  .latex-chat .chat-rich pre, .latex-chat .chat-rich code { font-family: ui-monospace, monospace; font-size: 0.88em; }
   .chat-rich > :first-child { margin-top: 0; }
   .chat-rich > :last-child { margin-bottom: 0; }
   .chat-rich pre { overflow-x: auto; white-space: pre-wrap; }

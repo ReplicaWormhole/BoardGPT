@@ -134,6 +134,7 @@ struct PDFMarkupView: View {
     var insideLinkedChat = false
 
     @AppStorage("chatInkTool") private var tool = ChatInkTool.pen
+    @AppStorage("chatInkSelectionMode") private var selectionMode = ChatSelectionMode.boxed
     @AppStorage("chatLastDrawingTool") private var lastDrawingTool = ChatInkTool.pen
     @AppStorage("chatInkTip") private var tip = ChatInkTip.variable
     @AppStorage("chatInkSize") private var size = ChatInkSize.medium
@@ -163,6 +164,9 @@ struct PDFMarkupView: View {
     @State private var showChat = false
     @State private var export: AnnotatedPDFExport?
     @State private var exporting = false
+    @State private var canSaveProjectPDF = false
+    @State private var savingProjectPDF = false
+    @State private var savedProjectPath: String?
 
     var body: some View {
         Group {
@@ -179,7 +183,7 @@ struct PDFMarkupView: View {
                 PDFDrawingPage(
                     page: page, drawing: drawing,
                     style: ChatInkStyle(tool: tool, tip: tip, size: size, color: pageInkColor, opacity: opacity,
-                                         eraserMode: eraserMode, eraserSize: eraserSize),
+                                         eraserMode: eraserMode, eraserSize: eraserSize, selectionMode: selectionMode),
                     enabled: drawingEnabled, fingerInk: fingerInk, undoRequest: undoRequest,
                     onPencilTap: { tool = tool == .eraser ? lastDrawingTool : .eraser },
                     onDrawing: { updated in
@@ -194,6 +198,7 @@ struct PDFMarkupView: View {
                     if drawingEnabled {
                         ChatInkToolbar(tool: $tool, tip: $tip, size: $size, color: $color, opacity: $opacity,
                                        fingerInk: $fingerInk, eraserMode: $eraserMode, eraserSize: $eraserSize,
+                                       selectionMode: $selectionMode,
                                        canUndo: canUndo, onUndo: { undoRequest = UUID() }, automaticInkColor: .black)
                     }
                 }
@@ -241,6 +246,11 @@ struct PDFMarkupView: View {
                         }
                     }
                     Button("Export annotated PDF", systemImage: "square.and.arrow.up", action: exportPDF)
+                    if canSaveProjectPDF {
+                        Button("Save annotated PDF to project", systemImage: "doc.badge.plus") {
+                            savingProjectPDF = true
+                        }
+                    }
                 }
                 .disabled(page == nil || openingChat || failedSave)
             }
@@ -312,6 +322,23 @@ struct PDFMarkupView: View {
             ConversationView(host: host, projectID: projectID, chatID: item.chatID,
                              initialScreenshot: attachment, initialDocument: selectionAttachment)
         }
+        .task {
+            canSaveProjectPDF = (try? await host.projectFeatures(projectID).contains("workspaceSavePDF")) == true
+        }
+        .sheet(isPresented: $savingProjectPDF) {
+            SaveProjectPDFSheet(path: suggestedProjectPDFPath) { path in
+                let data = try annotatedPDF()
+                try await host.savePDF(project: projectID, path: path, data: data)
+                savedProjectPath = path
+            }
+        }
+        .alert("PDF saved to project", isPresented: Binding(
+            get: { savedProjectPath != nil }, set: { if !$0 { savedProjectPath = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(savedProjectPath ?? "")
+        }
         .fileExporter(isPresented: $exporting, document: export, contentType: .pdf,
                       defaultFilename: (item.name as NSString).deletingPathExtension + " annotated") { result in
             if case .failure(let error) = result { self.error = error.localizedDescription }
@@ -360,13 +387,24 @@ struct PDFMarkupView: View {
     }
 
     private func exportPDF() {
-        guard let pdf, !failedSave else { saveDrawing(); return }
+        guard !failedSave else { saveDrawing(); return }
         do {
-            export = try AnnotatedPDFExport(data: pdf.export { try library.drawing(for: item, page: $0) })
+            export = try AnnotatedPDFExport(data: annotatedPDF())
             exporting = true
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    private var suggestedProjectPDFPath: String {
+        let parent = (item.projectPath as NSString?)?.deletingLastPathComponent ?? ""
+        let name = (item.name as NSString).deletingPathExtension + " annotated.pdf"
+        return parent.isEmpty ? name : parent + "/" + name
+    }
+
+    private func annotatedPDF() throws -> Data {
+        guard let pdf, !failedSave else { throw PDFMarkupError.invalid }
+        return try pdf.export { try library.drawing(for: item, page: $0) }
     }
 
     private func openChat(includingPage: Bool, selection: ComposerDocument? = nil) async {
@@ -405,6 +443,52 @@ struct PDFMarkupView: View {
             attachment = screenshot
             selectionAttachment = selection
             showChat = true
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct SaveProjectPDFSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var path: String
+    let savePDF: (String) async throws -> Void
+    @State private var saving = false
+    @State private var error: String?
+
+    private var cleanPath: String { path.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Project-relative PDF path", text: $path)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .disabled(saving)
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .navigationTitle("Save PDF to Project")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(saving ? "Saving…" : "Save") { Task { await save() } }
+                        .disabled(saving || !cleanPath.lowercased().hasSuffix(".pdf"))
+                }
+            }
+        }
+        .interactiveDismissDisabled(saving)
+    }
+
+    private func save() async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            try await savePDF(cleanPath)
+            dismiss()
         } catch {
             self.error = error.localizedDescription
         }
@@ -492,13 +576,15 @@ private final class PDFPageScrollView: UIScrollView, UIScrollViewDelegate, PKCan
         canvas.accessibilityElementsHidden = !enabled
         canvas.onPencilTap = enabled ? onPencilTap : nil
         canvas.drawingPolicy = fingerInk ? .anyInput : .pencilOnly
-        panGestureRecognizer.minimumNumberOfTouches = enabled && fingerInk ? 2 : 1
+        let selecting = enabled && style.tool == .select
+        canvas.configureSelection(selecting ? style.selectionMode : nil)
+        panGestureRecognizer.minimumNumberOfTouches = enabled && (fingerInk || selecting) ? 2 : 1
         if self.style != style {
             self.style = style
             canvas.apply(style)
         }
         if let previous = self.undoRequest, previous != undoRequest {
-            DispatchQueue.main.async { [weak self] in self?.canvas.undoManager?.undo() }
+            DispatchQueue.main.async { [weak self] in self?.canvas.undoInk() }
         }
         self.undoRequest = undoRequest
     }
