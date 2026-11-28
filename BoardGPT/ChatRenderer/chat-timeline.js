@@ -2,6 +2,7 @@
   "use strict";
 
   const timeline = document.querySelector("main");
+  const paper = document.getElementById("paper");
   const menu = document.querySelector("aside");
   const encoder = new TextEncoder();
   let entries = [];
@@ -178,18 +179,28 @@
   let paperHeight = 0;
   let scale = 1;
   let magnification = 1;
+  function sizePaper() {
+    if (!paperWidth) return;
+    paper.style.height = Math.ceil(Math.max(paperHeight, timeline.offsetHeight) * scale) + "px";
+  }
+
   function fitPage() {
     if (!paperWidth) return;
-    const fit = Math.min(1, window.innerWidth / paperWidth);
+    const viewportWidth = document.documentElement.clientWidth;
+    if (!viewportWidth) return;
+    const fit = Math.min(1, viewportWidth / paperWidth);
+    const left = Math.max(0, (viewportWidth - paperWidth) / 2) * magnification;
     scale = fit * magnification;
     timeline.style.width = paperWidth + "px";
-    timeline.style.zoom = scale;
+    // A transform scales every glyph and the selection geometry on older WebKit versions.
+    timeline.style.transform = `translateX(${left}px) scale(${scale})`;
     timeline.style.minHeight = window.innerHeight / fit + "px";
-    document.body.style.minWidth = window.innerWidth * magnification + "px";
-    document.body.style.minHeight = paperHeight * scale + "px";
+    paper.style.width = Math.ceil(viewportWidth * magnification) + "px";
+    sizePaper();
   }
 
   window.addEventListener("resize", fitPage);
+  new ResizeObserver(sizePaper).observe(timeline);
 
   window.setBoardPaperHeight = (height, revealFrom) => {
     paperHeight = height;
@@ -247,6 +258,7 @@
     const latestMessageChanged = latest?.id !== previousLatest?.id || latest?.source !== previousLatest?.source;
     if (updateStreamingMessage(snapshot, latest, previousLatest)) {
       previous = snapshot;
+      sizePaper();
       if (nearBottom && window.getSelection()?.isCollapsed !== false) {
         window.scrollTo(window.scrollX, messageBottom() - window.innerHeight);
       }
@@ -272,6 +284,7 @@
     }
     for (const message of snapshot.messages) addMessage(message, false, snapshot);
     if (archived) addMessage(archived, true, snapshot);
+    sizePaper();
     previous = snapshot;
     const target = timeline.querySelector("mark[data-focus]");
     const answer = snapshot.answerFocus;

@@ -13,13 +13,14 @@
 - [x] Add a page overview button at the top right of the chat. Open a scrollable thumbnail sidebar that highlights the current page and lets users tap any page to jump to it.
 - [x] Add a PDF export action at the top right of the chat. Export the full chat, including visible ink annotations, and open the standard iPadOS share sheet for destinations such as Save to Files, AirDrop, and Mail when available.
 - [ ] On a paired iPad, verify chat renaming and run controls after installing the updated ResOS bridge.
-- [ ] Recheck the simulator suite failures for pinch zoom, ink persistence across relaunch, and navigation back to a discussion source.
+- [x] Verify pinch zoom and ink persistence across relaunch on the iPad simulator.
+- [ ] Resolve the simulator stall when opening a discussion and verify navigation back to its source.
 
 ## Project files and documents
 
 See [Project files and documents](SPEC.md#project-files-and-documents) for the reader behavior and file requirements.
 
-- [ ] Verify full-screen reading, Apple Pencil markup, and linked-PDF reopening on a physical, paired iPad.
+- [ ] Verify full-screen reading, Apple Pencil markup, and linked-PDF reopening on a physical, paired iPad. The simulator passed reading, finger markup, and reopening the annotated page through an isolated bridge fixture.
 - [x] Add rendered Markdown alongside source, links from LaTeX source to available compiled PDFs, and zoomable image previews.
 - [x] Add **Share** and **Open In** for other file formats once ResOS can download them through the bridge.
 - [x] Add explicit **Edit** and **Save** for text files. ResOS checks write permissions and the file revision, and BoardGPT preserves the draft if the Linux file changes.

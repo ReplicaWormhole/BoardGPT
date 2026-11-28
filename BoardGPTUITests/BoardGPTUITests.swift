@@ -243,6 +243,7 @@ final class BoardGPTUITests: XCTestCase {
     @MainActor
     func testChatCanPinchZoom() {
         let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-ui-sample")
         app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
         app.launch()
         app.buttons["Open sample conversation"].tap()
@@ -543,7 +544,7 @@ final class BoardGPTUITests: XCTestCase {
     @MainActor
     func testSampleInkPersistsAfterRelaunch() throws {
         let app = XCUIApplication()
-        app.launchArguments.append("--boardgpt-ink-test")
+        app.launchArguments += ["--boardgpt-ui-sample", "--boardgpt-ink-test"]
         app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
         let mode = app.descendants(matching: .any)["chat-ink-mode"].firstMatch
         let canvas = app.descendants(matching: .any)["chat-ink-canvas"].firstMatch
@@ -557,6 +558,10 @@ final class BoardGPTUITests: XCTestCase {
         XCTAssertTrue(mode.waitForExistence(timeout: 10))
         mode.tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        let handle = app.descendants(matching: .any)["ink-toolbar-handle"].firstMatch
+        XCTAssertTrue(handle.waitForExistence(timeout: 5))
+        let grip = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        grip.press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
 
         // The initial timeline opens at the newest reply. Scroll the live transcript with a finger in Draw mode.
         scrollToInkPageTop(canvas, firstMessage: firstMessage)
@@ -580,13 +585,16 @@ final class BoardGPTUITests: XCTestCase {
         let red = app.buttons["Red ink"]
         red.tap()
         XCTAssertTrue(red.isSelected)
-        app.buttons["Draw with finger"].tap()
+        let finger = app.buttons["Draw with finger"]
+        if !finger.isSelected { finger.tap() }
+        if broad.exists { app.buttons["Pen"].tap() }
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let start = origin.withOffset(CGVector(dx: firstFrame.midX, dy: firstFrame.midY))
         let end = origin.withOffset(CGVector(dx: secondFrame.minX + 20, dy: secondFrame.midY))
         start.press(forDuration: 0.15, thenDragTo: end)
         let inkSaved = NSPredicate(format: "value == %@", "1 strokes")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: inkSaved, object: canvas)], timeout: 6), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: inkSaved, object: canvas)], timeout: 6),
+                       .completed, "Canvas reports \(canvas.value ?? "no ink state")")
 
         keepScreenshot("Ink across replies")
 
@@ -915,12 +923,18 @@ final class BoardGPTUITests: XCTestCase {
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))
         let next = app.buttons["Next page"]
         XCTAssertEqual(app.staticTexts["pdf-page-number"].label, "Page 2 of 2")
-        app.buttons["Draw with finger"].tap()
+        XCTAssertEqual(canvas.value as? String, "0 strokes")
+        let pen = app.buttons["Pen"]
+        if !pen.isSelected { pen.tap() }
+        let finger = app.buttons["Draw with finger"]
+        if !finger.isSelected { finger.tap() }
+        XCTAssertTrue(finger.isSelected)
         let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.30))
         let end = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.67, dy: 0.46))
         start.press(forDuration: 0.15, thenDragTo: end)
         let drawn = NSPredicate(format: "value == %@", "1 strokes")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: drawn, object: canvas)], timeout: 6), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: drawn, object: canvas)], timeout: 6),
+                       .completed, "Canvas reports \(canvas.value ?? "no ink state")")
         keepScreenshot("Annotated PDF page")
         app.buttons["Previous page"].tap()
         XCTAssertEqual(canvas.value as? String, "0 strokes")

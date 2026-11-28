@@ -7,7 +7,8 @@
 <style>
   :root { color-scheme: light dark; font: 16px system-ui; -webkit-text-size-adjust: none; }
   body { margin: 0; color: CanvasText; background: transparent; }
-  main { box-sizing: border-box; margin: 0 auto; padding: 16px 20px; }
+  #paper { overflow: clip; }
+  main { box-sizing: border-box; margin: 0; padding: 16px 20px; transform-origin: top left; }
   article { display: flex; flex-direction: column; align-items: flex-start; margin-bottom: 20px; }
   article[data-role="user"] { align-items: flex-end; }
   .message { max-width: 100%; min-width: 0; box-sizing: border-box; padding: 8px 12px; }
@@ -35,7 +36,7 @@
   button { border: 0; border-radius: 7px; background: light-dark(#234261, #c8e0fa); color: light-dark(white, #142a42); padding: 7px 11px; min-height: 44px; font: 15px system-ui; }
   .message-action { margin: 6px 8px 0 0; background: light-dark(#edf2f7, #26394d); color: CanvasText; }
 </style>
-<main aria-label="Conversation messages"></main>
+<div id="paper"><main aria-label="Conversation messages"></main></div>
 <aside aria-label="Discussion actions" hidden></aside>
 <script src="rich-text.js"></script>
 <script src="chat-timeline.js"></script>
