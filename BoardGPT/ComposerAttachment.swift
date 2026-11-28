@@ -62,6 +62,11 @@ struct ComposerDocument: Sendable {
         return .document(excerpt(name: name, text: text, partial: false))
     }
 
+    static func selection(_ text: String, from source: String) -> Self {
+        let label = source.components(separatedBy: .controlCharacters).joined(separator: " ")
+        return excerpt(name: label, text: text, partial: true)
+    }
+
     private static func excerpt(name: String, text: String, partial: Bool) -> Self {
         Self(name: name, text: String(decoding: text.utf16.prefix(excerptLimit), as: UTF16.self),
              isExcerpt: partial || text.utf16.count > excerptLimit)

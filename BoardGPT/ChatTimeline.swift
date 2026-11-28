@@ -22,6 +22,7 @@ struct ChatTimeline: UIViewRepresentable {
     let inkStyle: ChatInkStyle
     let fingerInk: Bool
     let undoInkRequest: UUID
+    let addPaperRequest: UUID?
     let onInkUndoAvailability: (Bool) -> Void
     let onInkError: (String) -> Void
     let onPencilTap: () -> Void
@@ -55,7 +56,9 @@ struct ChatTimeline: UIViewRepresentable {
         if let page = Bundle.main.url(forResource: "chat-timeline", withExtension: "html") {
             view.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
         }
-        return ChatPage(webView: view, inkStore: inkStore)
+        let page = ChatPage(webView: view, inkStore: inkStore)
+        context.coordinator.page = page
+        return page
     }
 
     func updateUIView(_ page: ChatPage, context: Context) {
@@ -72,6 +75,10 @@ struct ChatTimeline: UIViewRepresentable {
         context.coordinator.onRun = onRun
         context.coordinator.snapshot = snapshot
         context.coordinator.render(in: page.webView)
+        if let addPaperRequest, context.coordinator.addPaperRequest != addPaperRequest {
+            context.coordinator.addPaperRequest = addPaperRequest
+            page.addPaper()
+        }
         context.coordinator.clearSelection(on: clearSelectionRequest, in: page.webView)
     }
 
@@ -81,6 +88,8 @@ struct ChatTimeline: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        weak var page: ChatPage?
+        var addPaperRequest: UUID?
         var snapshot: Snapshot?
         var onDiscussion: ((String) -> Void)?
         var onSelection: ((BridgeSelection?) -> Void)?
@@ -103,6 +112,7 @@ struct ChatTimeline: UIViewRepresentable {
             ready = true
             rendered = nil
             render(in: webView)
+            page?.showPaper()
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async
@@ -180,6 +190,11 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
     private var reportedLoadError = false
     private var activeStyle: ChatInkStyle?
     private var undoRequest: UUID?
+    private var paperHeight: CGFloat = 0
+    private var zoom: CGFloat = 1
+    private var pinchStart: (scale: CGFloat, anchor: CGPoint)?
+    private var pendingZoom: (scale: CGFloat, offset: CGPoint)?
+    private var applyingZoom = false
 
     init(webView: WKWebView, inkStore: ConversationInkStore) {
         self.webView = webView
@@ -204,12 +219,19 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         canvas.delegate = self
         addSubview(canvas)
 
+        webView.scrollView.pinchGestureRecognizer?.isEnabled = false
+        canvas.pinchGestureRecognizer?.isEnabled = false
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinchPage(_:)))
+        pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        addGestureRecognizer(pinch)
+
         do {
             drawing = try inkStore.load()
             drawingLoaded = true
         } catch {
             // A failed read must not overwrite the saved drawing.
         }
+        paperHeight = max(inkStore.loadPaperHeight(), drawing.bounds.isNull ? 0 : drawing.bounds.maxY)
         updateCanvasAccessibility()
         scrollObservations = [
             webView.scrollView.observe(\.contentSize) { [weak self] _, _ in
@@ -229,8 +251,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         synchronizingScroll = true
         paperView.frame = bounds
         webView.frame = bounds
-        canvas.transform = .identity
-        canvas.frame = bounds
+        layoutCanvas()
         synchronizingScroll = false
 
         let scale = min(1, bounds.width / Self.paperWidth)
@@ -251,6 +272,74 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         guard paperView.style != style else { return }
         paperView.style = style
         updatePaperPosition()
+    }
+
+    func addPaper() {
+        let scroll = webView.scrollView
+        let scale = (drawingTransform?.a ?? 1) * zoom
+        let start = ceil(max(paperHeight, scroll.contentSize.height / scale, bounds.height / scale))
+        let height = start + max(760, bounds.height / scale)
+        do {
+            try inkStore.savePaperHeight(height)
+            paperHeight = height
+            showPaper(revealFrom: start)
+        } catch {
+            DispatchQueue.main.async { [weak self] in
+                self?.onInkError?("BoardGPT couldn’t add paper to this chat.")
+            }
+        }
+    }
+
+    func showPaper(revealFrom: CGFloat? = nil) {
+        webView.callAsyncJavaScript("window.setBoardPaperHeight(height, revealFrom)",
+                                    arguments: ["height": paperHeight, "revealFrom": revealFrom.map { $0 as Any } ?? NSNull()],
+                                    in: nil, in: .page, completionHandler: nil)
+    }
+
+    @objc private func pinchPage(_ gesture: UIPinchGestureRecognizer) {
+        let location = gesture.location(in: self)
+        switch gesture.state {
+        case .began:
+            let offset = webView.scrollView.contentOffset
+            pinchStart = (zoom, CGPoint(x: (offset.x + location.x) / zoom, y: (offset.y + location.y) / zoom))
+        case .changed, .ended:
+            guard let start = pinchStart else { return }
+            let scale = min(3, max(1, start.scale * gesture.scale))
+            let offset = CGPoint(x: start.anchor.x * scale - location.x, y: start.anchor.y * scale - location.y)
+            pendingZoom = (scale, offset)
+            applyPendingZoom()
+            if gesture.state == .ended { pinchStart = nil }
+        case .cancelled, .failed:
+            pinchStart = nil
+        default:
+            break
+        }
+    }
+
+    private func applyPendingZoom() {
+        guard !applyingZoom, let request = pendingZoom else { return }
+        pendingZoom = nil
+        applyingZoom = true
+        webView.callAsyncJavaScript("window.setBoardZoom(scale, x, y)",
+                                    arguments: ["scale": request.scale, "x": request.offset.x, "y": request.offset.y],
+                                    in: nil, in: .page) { [weak self] result in
+            guard let self else { return }
+            applyingZoom = false
+            if case .success = result {
+                zoom = request.scale
+                synchronizingScroll = true
+                layoutCanvas()
+                synchronizingScroll = false
+                followTimeline()
+            }
+            applyPendingZoom()
+        }
+    }
+
+    private func layoutCanvas() {
+        canvas.bounds.size = CGSize(width: bounds.width / zoom, height: bounds.height / zoom)
+        canvas.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        canvas.transform = CGAffineTransform(scaleX: zoom, y: zoom)
     }
 
     func configureDrawing(enabled: Bool, style: ChatInkStyle, fingerInk: Bool, undoRequest: UUID, onPencilTap: @escaping () -> Void) {
@@ -286,31 +375,38 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         synchronizingScroll = true
         defer { synchronizingScroll = false }
         let timeline = webView.scrollView
-        let size = CGSize(width: bounds.width, height: max(bounds.height, timeline.contentSize.height))
+        let size = CGSize(width: max(bounds.width, timeline.contentSize.width) / zoom,
+                          height: max(bounds.height, timeline.contentSize.height) / zoom)
         if canvas.contentSize != size { canvas.contentSize = size }
 
         // Match the web view during pull-to-refresh without extending the drawing area.
-        let top = timeline.contentOffset.y
-        let clampedTop = min(max(0, top), max(0, size.height - bounds.height))
-        let offset = CGPoint(x: 0, y: clampedTop)
+        let top = timeline.contentOffset.y / zoom
+        let clampedTop = min(max(0, top), max(0, size.height - canvas.bounds.height))
+        let left = timeline.contentOffset.x / zoom
+        let clampedLeft = min(max(0, left), max(0, size.width - canvas.bounds.width))
+        let offset = CGPoint(x: clampedLeft, y: clampedTop)
         if canvas.contentOffset != offset { canvas.contentOffset = offset }
-        canvas.transform = CGAffineTransform(translationX: 0, y: clampedTop - top)
+        canvas.transform = CGAffineTransform(scaleX: zoom, y: zoom)
+            .translatedBy(x: clampedLeft - left, y: clampedTop - top)
         updatePaperPosition()
     }
 
     private func updatePaperPosition() {
         let transform = drawingTransform ?? .identity
-        paperView.updatePosition(scale: transform.a, x: transform.tx, y: -webView.scrollView.contentOffset.y)
+        let scroll = webView.scrollView
+        paperView.updatePosition(scale: transform.a * zoom,
+                                 x: transform.tx * zoom - scroll.contentOffset.x, y: -scroll.contentOffset.y)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard canvas.isUserInteractionEnabled, !synchronizingScroll else { return }
         let timeline = webView.scrollView
-        let offset = CGPoint(x: 0, y: scrollView.contentOffset.y)
+        let offset = CGPoint(x: scrollView.contentOffset.x * zoom, y: scrollView.contentOffset.y * zoom)
         guard timeline.contentOffset != offset else { return }
         synchronizingScroll = true
         timeline.contentOffset = offset
         synchronizingScroll = false
+        updatePaperPosition()
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {

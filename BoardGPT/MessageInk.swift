@@ -459,10 +459,19 @@ struct ChatPaperStyle: Equatable {
     }
 }
 
-private enum InkToolbarEdge: String {
+private enum InkToolbarEdge: String, CaseIterable {
     case top, bottom, left, right
 
     var vertical: Bool { self == .left || self == .right }
+
+    func position(in bounds: CGRect) -> CGPoint {
+        switch self {
+        case .top: CGPoint(x: bounds.midX, y: bounds.minY)
+        case .bottom: CGPoint(x: bounds.midX, y: bounds.maxY)
+        case .left: CGPoint(x: bounds.minX, y: bounds.midY)
+        case .right: CGPoint(x: bounds.maxX, y: bounds.midY)
+        }
+    }
 
     static func near(_ point: CGPoint, in viewport: CGSize) -> Self? {
         let distances: [(Self, CGFloat)] = [
@@ -530,6 +539,7 @@ struct ChatInkToolbar: View {
     @State private var showingPaper = false
     @State private var optionsVisible = false
     @State private var drag: CGSize?
+    @State private var dragLocation: CGPoint?
     @State private var viewport = CGRect.zero
     @AppStorage("inkToolbarDock") private var dock = ""
     @AppStorage("inkToolbarHorizontalPosition") private var horizontalPosition = 0.5
@@ -547,25 +557,37 @@ struct ChatInkToolbar: View {
 
     var body: some View {
         let edge = InkToolbarEdge(rawValue: dock)
-        let vertical = edge?.vertical == true
-        let availableLength = vertical ? viewport.size.height : viewport.size.width
+        let target = dragLocation.flatMap { InkToolbarEdge.near($0, in: viewport.size) }
+        let vertical = (target ?? edge)?.vertical == true
         let fullLength: CGFloat = paper == nil ? 370 : 414
-        let length = min(max(1, availableLength - 2 * inset), fullLength)
-        let barSize = CGSize(width: vertical ? 44 : length, height: vertical ? length : 44)
-        let bounds = CGRect(x: inset + barSize.width / 2, y: inset + barSize.height / 2,
-                            width: max(0, viewport.size.width - barSize.width - 2 * inset),
-                            height: max(0, viewport.size.height - barSize.height - 2 * inset))
-        let home = barCenter(for: edge, in: bounds)
-        let center = CGPoint(x: clamped(home.x + (drag?.width ?? 0), from: bounds.minX, to: bounds.maxX),
-                             y: clamped(home.y + (drag?.height ?? 0), from: bounds.minY, to: bounds.maxY))
+        let homeSize = barSize(vertical: edge?.vertical == true, fullLength: fullLength)
+        let size = barSize(vertical: vertical, fullLength: fullLength)
+        let bounds = movementBounds(for: size)
+        let home = barCenter(for: edge, in: movementBounds(for: homeSize))
+        // Keep the grip under the pointer as the tools switch between a row and a column.
+        let x = home.x + (drag?.width ?? 0) + (size.width - homeSize.width) / 2
+        let y = home.y + (drag?.height ?? 0) + (size.height - homeSize.height) / 2
+        let center = CGPoint(x: clamped(x, from: bounds.minX, to: bounds.maxX),
+                             y: clamped(y, from: bounds.minY, to: bounds.maxY))
 
         let selection = tool
         let showOptions = optionsVisible && drag == nil
         let layout = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
 
         ZStack {
+            if drag != nil {
+                let guides = CGRect(origin: .zero, size: viewport.size).insetBy(dx: 8, dy: 8)
+                ForEach(InkToolbarEdge.allCases, id: \.self) { guide in
+                    Capsule()
+                        .fill(guide == target ? Color.accentColor : Color.secondary.opacity(0.4))
+                        .frame(width: guide.vertical ? 8 : 72, height: guide.vertical ? 72 : 8)
+                        .position(guide.position(in: guides))
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
             if showOptions {
-                optionsPanel(for: selection, in: viewport.size, beside: center, barSize: barSize, edge: edge)
+                optionsPanel(for: selection, in: viewport.size, beside: center, barSize: size, edge: edge)
             }
             layout {
                 Image(systemName: "line.3.horizontal")
@@ -579,7 +601,7 @@ struct ChatInkToolbar: View {
                             updateDrag(translation, location: location, state: state, home: home, fullLength: fullLength)
                         }
                     }
-                if length == fullLength {
+                if (vertical ? size.height : size.width) == fullLength {
                     toolGroup(vertical: vertical, selection: selection)
                 } else {
                     ScrollView(vertical ? .vertical : .horizontal) { toolGroup(vertical: vertical, selection: selection) }
@@ -587,8 +609,9 @@ struct ChatInkToolbar: View {
                 }
             }
             .buttonStyle(.plain)
-            .frame(width: barSize.width, height: barSize.height)
+            .frame(width: size.width, height: size.height)
             .position(center)
+            .animation(.easeInOut(duration: 0.15), value: vertical)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onGeometryChange(for: CGRect.self) { proxy in
@@ -603,6 +626,7 @@ struct ChatInkToolbar: View {
         switch state {
         case .began, .changed:
             drag = translation
+            dragLocation = CGPoint(x: location.x - viewport.minX, y: location.y - viewport.minY)
         case .ended:
             let point = CGPoint(x: location.x - viewport.minX, y: location.y - viewport.minY)
             let edge = InkToolbarEdge.near(point, in: viewport.size)
@@ -623,23 +647,31 @@ struct ChatInkToolbar: View {
             withAnimation(.easeOut(duration: 0.2)) {
                 dock = edge?.rawValue ?? ""
                 drag = nil
+                dragLocation = nil
             }
         case .cancelled, .failed:
             drag = nil
+            dragLocation = nil
         default:
             break
         }
     }
 
     private func barCenter(for edge: InkToolbarEdge?, in bounds: CGRect) -> CGPoint {
-        switch edge {
-        case .top: CGPoint(x: bounds.midX, y: bounds.minY)
-        case .bottom: CGPoint(x: bounds.midX, y: bounds.maxY)
-        case .left: CGPoint(x: bounds.minX, y: bounds.midY)
-        case .right: CGPoint(x: bounds.maxX, y: bounds.midY)
-        case nil: CGPoint(x: bounds.minX + bounds.width * horizontalPosition,
-                          y: bounds.minY + bounds.height * verticalPosition)
-        }
+        edge?.position(in: bounds) ?? CGPoint(x: bounds.minX + bounds.width * horizontalPosition,
+                                             y: bounds.minY + bounds.height * verticalPosition)
+    }
+
+    private func barSize(vertical: Bool, fullLength: CGFloat) -> CGSize {
+        let available = vertical ? viewport.height : viewport.width
+        let length = min(max(1, available - 2 * inset), fullLength)
+        return CGSize(width: vertical ? 44 : length, height: vertical ? length : 44)
+    }
+
+    private func movementBounds(for size: CGSize) -> CGRect {
+        CGRect(x: inset + size.width / 2, y: inset + size.height / 2,
+               width: max(0, viewport.width - size.width - 2 * inset),
+               height: max(0, viewport.height - size.height - 2 * inset))
     }
 
     private func clamped(_ value: CGFloat, from lower: CGFloat, to upper: CGFloat) -> CGFloat {
@@ -955,6 +987,20 @@ struct ConversationInkStore {
         let destination = path
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         try drawing.dataRepresentation().write(to: destination, options: [.atomic, .completeFileProtectionUnlessOpen])
+    }
+
+    func loadPaperHeight() -> CGFloat {
+        let metadata = path.deletingPathExtension().appendingPathExtension("paper")
+        guard let data = try? Data(contentsOf: metadata),
+              let height = try? JSONDecoder().decode(CGFloat.self, from: data),
+              height.isFinite, height > 0 else { return 0 }
+        return height
+    }
+
+    func savePaperHeight(_ height: CGFloat) throws {
+        let metadata = path.deletingPathExtension().appendingPathExtension("paper")
+        try FileManager.default.createDirectory(at: metadata.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(height).write(to: metadata, options: [.atomic, .completeFileProtectionUnlessOpen])
     }
 
     private var path: URL {

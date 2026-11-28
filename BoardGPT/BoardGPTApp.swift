@@ -7,6 +7,32 @@
 
 import SwiftUI
 
+enum BoardAppearance: String, CaseIterable {
+    case system, light, dark
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+struct BoardAppearanceMenu: View {
+    @AppStorage("boardAppearance") private var appearance = BoardAppearance.system
+
+    var body: some View {
+        Menu("Appearance", systemImage: "circle.lefthalf.filled") {
+            Picker("Appearance", selection: $appearance) {
+                ForEach(BoardAppearance.allCases, id: \.self) { choice in
+                    Text(choice.rawValue.capitalized).tag(choice)
+                }
+            }
+        }
+    }
+}
+
 @main
 struct BoardGPTApp: App {
     var body: some Scene {

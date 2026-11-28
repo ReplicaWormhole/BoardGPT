@@ -170,15 +170,37 @@
   }
 
   let paperWidth;
+  let paperHeight = 0;
+  let scale = 1;
+  let magnification = 1;
   function fitPage() {
     if (!paperWidth) return;
-    const scale = Math.min(1, window.innerWidth / paperWidth);
+    const fit = Math.min(1, window.innerWidth / paperWidth);
+    scale = fit * magnification;
     timeline.style.width = paperWidth + "px";
     timeline.style.zoom = scale;
-    timeline.style.minHeight = window.innerHeight / scale + "px";
+    timeline.style.minHeight = window.innerHeight / fit + "px";
+    document.body.style.minWidth = window.innerWidth * magnification + "px";
+    document.body.style.minHeight = paperHeight * scale + "px";
   }
 
   window.addEventListener("resize", fitPage);
+
+  window.setBoardPaperHeight = (height, revealFrom) => {
+    paperHeight = height;
+    fitPage();
+    if (revealFrom !== null) window.scrollTo(window.scrollX, revealFrom * scale);
+  };
+
+  window.setBoardZoom = (zoom, x, y) => {
+    magnification = zoom;
+    fitPage();
+    window.scrollTo(x, y);
+  };
+
+  function messageBottom() {
+    return timeline.getBoundingClientRect().bottom + window.scrollY;
+  }
 
   function updateStreamingMessage(snapshot, latest, previousLatest) {
     if (!latest || latest.id !== previousLatest?.id || latest.source === previousLatest.source
@@ -201,14 +223,15 @@
     paperWidth = width;
     fitPage();
     const oldTop = window.scrollY;
-    const nearBottom = document.documentElement.scrollHeight - window.innerHeight - oldTop < 80;
+    const bottom = messageBottom();
+    const nearBottom = oldTop < bottom && bottom - window.innerHeight - oldTop < 80;
     const latest = snapshot.messages.at(-1);
     const previousLatest = previous?.messages.at(-1);
     const latestMessageChanged = latest?.id !== previousLatest?.id || latest?.source !== previousLatest?.source;
     if (updateStreamingMessage(snapshot, latest, previousLatest)) {
       previous = snapshot;
       if (nearBottom && window.getSelection()?.isCollapsed !== false) {
-        window.scrollTo(0, document.documentElement.scrollHeight);
+        window.scrollTo(window.scrollX, messageBottom() - window.innerHeight);
       }
       return;
     }
@@ -238,9 +261,9 @@
       focusedRequest = snapshot.focusRequest;
       target.scrollIntoView({ block: "center" });
     } else if (!snapshot.focus && nearBottom && latestMessageChanged) {
-      window.scrollTo(0, document.documentElement.scrollHeight);
+      window.scrollTo(window.scrollX, messageBottom() - window.innerHeight);
     } else {
-      window.scrollTo(0, oldTop);
+      window.scrollTo(window.scrollX, oldTop);
     }
   };
 

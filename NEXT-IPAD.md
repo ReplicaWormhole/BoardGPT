@@ -1,4 +1,8 @@
 # Next BoardGPT iPad session
 
-- Add pinch-to-zoom to the chat canvas so equations and handwritten ink enlarge together. Verify that ink stays aligned while zooming and panning.
+- Verify on the iPad that pinch-to-zoom enlarges equations and handwritten ink together and keeps ink aligned while zooming and panning. The working tree already contains the zoom implementation.
 - Fix the unresponsive Pencil options reported on a physical iPad running build 5. Verify on the device that tapping a tool opens its options and that selecting a color, width, or eraser setting visibly changes the active tool.
+- **Live run activity.** First, prototype a native SwiftUI view driven by the existing ResOS run stream. Check whether it can give timely updates before the answer starts and resume after reconnecting. The bridge already carries run status and recent activity labels. Check which progress updates it can supply and how an inline view would interact with scrolling and Pencil ink in the current WebKit timeline. Use the ChatGPT app as a reference for short progress updates and compact, expandable activity such as reading files or running commands.
+- Remove the per-reply **Context used** action and its saved-input display from the BoardGPT chat UI. Keep composer attachment previews and saved run inputs for existing retry behavior.
+- Rename the composer modes to **Agent** and **Chat**. Default to **Agent** in chats where ResOS allows project writes. Remember the selected mode per chat until the user changes it, including after sending a message and reopening the chat. **Chat** remains read-only, and **Agent** requires authorization from ResOS.
+- Remove **ResOS default** from the model picker. Show the actual models from the ResOS catalog by name and send the selected model explicitly.

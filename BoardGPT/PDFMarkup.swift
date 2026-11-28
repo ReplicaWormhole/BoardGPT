@@ -9,6 +9,7 @@ struct PDFMarkup: Codable, Identifiable, Hashable {
     let projectPath: String?
     let revision: String?
     var hasChat = false
+    var lastPage: Int?
 
     var chatID: String { id.uuidString.lowercased() }
 }

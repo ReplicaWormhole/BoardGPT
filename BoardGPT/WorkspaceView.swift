@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct WorkspaceView: View {
     @AppStorage("resOSOrigin") private var origin = ""
+    @AppStorage("boardAppearance") private var appearance = BoardAppearance.system
     @State private var token = ""
     @State private var host: ResOSBridge?
     @State private var initialProjects: [BridgeProject]?
@@ -44,9 +45,11 @@ struct WorkspaceView: View {
                         }
                     }
                     .navigationTitle("BoardGPT")
+                    .toolbar { BoardAppearanceMenu() }
                 }
             }
         }
+        .preferredColorScheme(appearance.colorScheme)
         .task { await restorePairing() }
     }
 
@@ -207,6 +210,7 @@ private struct ProjectsView: View {
         }
         .navigationTitle("ResOS projects")
         .toolbar {
+            BoardAppearanceMenu()
             if capabilities.contains("addProject") {
                 Button("Add project", systemImage: "plus") { addingProject = true }
                     .disabled(loading)
@@ -385,18 +389,21 @@ private struct ChatsView: View {
         }
         .navigationTitle(project.name)
         .toolbar {
-            Button("PDFs", systemImage: "doc.richtext") { browsingPDFs = true }
             if capabilities.contains("projectFiles") {
                 Button(browsingFiles ? "Chats" : "Files", systemImage: browsingFiles ? "bubble.left" : "folder") {
                     browsingFiles.toggle()
                 }
+                .labelStyle(.iconOnly)
+                .accessibilityIdentifier("project-files")
             }
+            Button("PDF Library", systemImage: "doc.richtext") { browsingPDFs = true }
+                .labelStyle(.iconOnly)
             if capabilities.contains("createChat"), !browsingFiles {
                 Button("New chat", systemImage: "square.and.pencil") { Task { await createChat() } }
                     .disabled(loading || creating)
             }
         }
-        .sheet(isPresented: $browsingPDFs, onDismiss: { Task { await load() } }) {
+        .fullScreenCover(isPresented: $browsingPDFs, onDismiss: { Task { await load() } }) {
             WorkspacePDFsView(host: host, projectID: project.id,
                               library: PDFMarkupLibrary(namespace: host.inkOrigin, projectID: project.id))
         }
@@ -504,7 +511,6 @@ struct ConversationView: View {
     private enum Destination: Hashable, Identifiable {
         case discussion(String)
         case source(BridgeAnchor)
-        case linkedPDF(PDFMarkup)
 
         var id: Self { self }
     }
@@ -575,10 +581,12 @@ struct ConversationView: View {
     @State private var pickingFile = false
     @State private var selectedFile: URL?
     @State private var document: ComposerDocument?
+    @State private var reviewingDocument = false
     @State private var screenshot: Screenshot?
     @State private var openedScreenshot: Screenshot?
     @State private var requestedImage: String?
     @State private var linkedPDF: PDFMarkup?
+    @State private var openedLinkedPDF: PDFMarkup?
     @State private var inkEnabled = false
     @State private var activeInk: ActiveInk?
     @State private var inkRevisions: Set<String> = []
@@ -595,6 +603,7 @@ struct ConversationView: View {
     @State private var fingerInk = false
     @State private var undoInkRequest = UUID()
     @State private var canUndoInk = false
+    @State private var addPaperRequest: UUID?
 
     private var inkNamespace: String {
         #if DEBUG
@@ -635,7 +644,8 @@ struct ConversationView: View {
     }
 
     init(host: ResOSBridge, projectID: String, chatID: String, focus: BridgeAnchor? = nil,
-         revealInParent: ((BridgeAnchor) -> Void)? = nil, initialScreenshot: Screenshot? = nil) {
+         revealInParent: ((BridgeAnchor) -> Void)? = nil, initialScreenshot: Screenshot? = nil,
+         initialDocument: ComposerDocument? = nil) {
         self.host = host
         self.projectID = projectID
         self.chatID = chatID
@@ -643,6 +653,7 @@ struct ConversationView: View {
         sample = nil
         _focusSelection = State(initialValue: focus)
         _screenshot = State(initialValue: initialScreenshot)
+        _document = State(initialValue: initialDocument)
     }
 
     var body: some View {
@@ -669,6 +680,7 @@ struct ConversationView: View {
                                            opacity: inkOpacity, eraserMode: eraserMode, eraserSize: eraserSize),
                     fingerInk: fingerInk,
                     undoInkRequest: undoInkRequest,
+                    addPaperRequest: addPaperRequest,
                     onInkUndoAvailability: { canUndoInk = $0 },
                     onInkError: { error = $0 },
                     onPencilTap: { inkTool = inkTool == .eraser ? lastDrawingTool : .eraser },
@@ -707,8 +719,11 @@ struct ConversationView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                BoardAppearanceMenu()
+                Button("Add paper", systemImage: "plus.rectangle") { addPaperRequest = UUID() }
+                    .disabled(conversation == nil)
                 if let linkedPDF {
-                    Button("Open linked PDF", systemImage: "doc.richtext") { destination = .linkedPDF(linkedPDF) }
+                    Button("Open linked PDF", systemImage: "doc.richtext") { openedLinkedPDF = linkedPDF }
                         .accessibilityHint(linkedPDF.name)
                 }
                 if !inkRevisions.isEmpty {
@@ -791,13 +806,21 @@ struct ConversationView: View {
                 chat(id, revealInParent: focus)
             case .source(let anchor):
                 chat(anchor.conversationId, focus: anchor)
-            case .linkedPDF(let item):
-                if let pdfLibrary, let remote {
+            }
+        }
+        .fullScreenCover(item: $openedLinkedPDF) { item in
+            if let pdfLibrary, let remote {
+                NavigationStack {
                     AnyView(PDFMarkupView(
                         host: remote.host, projectID: remote.projectID, library: pdfLibrary, item: item,
+                        close: { openedLinkedPDF = nil },
                         attachToOpenChat: canAttach && pending == nil && screenshot == nil ? { page in
                             screenshot = page
-                            destination = nil
+                            openedLinkedPDF = nil
+                        } : nil,
+                        attachSelectionToOpenChat: pending == nil && document == nil ? { excerpt in
+                            document = excerpt
+                            openedLinkedPDF = nil
                         } : nil,
                         insideLinkedChat: true
                     ))
@@ -973,7 +996,7 @@ struct ConversationView: View {
                             }
                             if let document {
                                 attachmentChip(document.name, detail: document.isExcerpt ? "Text excerpt" : "Text",
-                                               remove: { self.document = nil }) {
+                                               preview: { reviewingDocument = true }, remove: { self.document = nil }) {
                                     Image(systemName: "doc.text")
                                 }
                             }
@@ -1065,15 +1088,34 @@ struct ConversationView: View {
         .frame(maxWidth: 760)
         .frame(maxWidth: .infinity)
         .background(.regularMaterial)
+        .sheet(isPresented: $reviewingDocument) {
+            if let document {
+                NavigationStack {
+                    ScrollView {
+                        Text(verbatim: document.text)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                    }
+                    .navigationTitle(document.name)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Done") { reviewingDocument = false } }
+                }
+            }
+        }
     }
 
-    private func attachmentChip<Icon: View>(_ title: String, detail: String? = nil, remove: @escaping () -> Void,
+    private func attachmentChip<Icon: View>(_ title: String, detail: String? = nil,
+                                            preview: (() -> Void)? = nil, remove: @escaping () -> Void,
                                             @ViewBuilder icon: () -> Icon) -> some View {
         HStack(spacing: 7) {
             icon()
-            VStack(alignment: .leading) {
-                Text(title).lineLimit(1)
-                if let detail { Text(detail).font(.caption2).foregroundStyle(.secondary) }
+            if let preview {
+                Button(action: preview) { attachmentLabel(title, detail: detail) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Previews the attached text")
+            } else {
+                attachmentLabel(title, detail: detail)
             }
             Button("Remove \(title)", systemImage: "xmark.circle.fill", action: remove)
                 .labelStyle(.iconOnly)
@@ -1084,6 +1126,13 @@ struct ConversationView: View {
         .padding(7)
         .frame(maxWidth: 240)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func attachmentLabel(_ title: String, detail: String?) -> some View {
+        VStack(alignment: .leading) {
+            Text(title).lineLimit(1)
+            if let detail { Text(detail).font(.caption2).foregroundStyle(.secondary) }
+        }
     }
 
     private var activeModel: BridgeModel? { models?.first { $0.id == selectedModel } }

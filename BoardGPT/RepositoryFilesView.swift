@@ -97,7 +97,7 @@ struct RepositoryFilesView: View {
                 }
             }
         }
-        .sheet(item: $preview) { file in
+        .fullScreenCover(item: $preview) { file in
             if let projectID {
                 if (file.name as NSString).pathExtension.lowercased() == "pdf" {
                     ProjectPDFPreview(host: host, projectID: projectID, path: file.id, name: file.name)
@@ -203,34 +203,179 @@ private struct RepositoryFilePreview: View {
     let file: RepositoryFile
 
     @State private var text: String?
+    @State private var selection: ComposerDocument?
     @State private var error: String?
+    @State private var attempt = 0
+    @State private var finding = false
+    @State private var query = ""
+    @State private var match: NSRange?
+    @State private var searchMessage: String?
+    @State private var chatID = UUID().uuidString.lowercased()
+    @State private var openingChat = false
+    @State private var chatAttachment: ComposerDocument?
+    @State private var showChat = false
 
     var body: some View {
         NavigationStack {
             Group {
                 if let text {
-                    ScrollView([.horizontal, .vertical]) {
-                        Text(verbatim: text)
-                            .font(.system(.body, design: .monospaced))
-                            .textSelection(.enabled)
+                    VStack(spacing: 0) {
+                        if finding {
+                            HStack {
+                                TextField("Find in file", text: $query)
+                                    .textFieldStyle(.roundedBorder)
+                                    .submitLabel(.search)
+                                    .onSubmit(find)
+                                    .onChange(of: query) {
+                                        match = nil
+                                        searchMessage = nil
+                                    }
+                                Button("Find next", action: find).disabled(query.isEmpty)
+                            }
                             .padding()
+                            if let searchMessage {
+                                Text(searchMessage).foregroundStyle(.secondary)
+                            }
+                        }
+                        ProjectSourceReader(text: text, match: match) { range in
+                            selection = excerpt(in: text, range: range)
+                        }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 } else if let error {
-                    ContentUnavailableView("Can’t open file", systemImage: "doc", description: Text(error))
+                    ContentUnavailableView {
+                        Label("Can’t open file", systemImage: "doc")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("Retry") { attempt += 1 }
+                    }
                 } else {
                     ProgressView()
                 }
             }
             .navigationTitle(file.name)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }.disabled(openingChat)
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if text != nil {
+                        Button("Find in file", systemImage: "magnifyingglass") { finding.toggle() }
+                    }
+                    if let selection {
+                        Button("Ask about selection", systemImage: "text.bubble") {
+                            Task { await ask(about: selection) }
+                        }
+                        .disabled(openingChat)
+                    }
+                }
+            }
+            .navigationDestination(isPresented: $showChat) {
+                ConversationView(host: host, projectID: projectID, chatID: chatID, initialDocument: chatAttachment)
+            }
+            .alert("Can’t ask about selection", isPresented: Binding(
+                get: { text != nil && error != nil }, set: { if !$0 { error = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(error ?? "")
+            }
         }
-        .task {
+        .interactiveDismissDisabled(openingChat)
+        .task(id: attempt) {
+            error = nil
             do {
                 text = try await host.file(project: projectID, path: file.id).text
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func find() {
+        guard let text, !query.isEmpty else { return }
+        let source = text as NSString
+        let start = match.map(NSMaxRange) ?? 0
+        let result = source.range(of: query, options: [.caseInsensitive],
+                                  range: NSRange(location: start, length: source.length - start))
+        let wrapped = result.location == NSNotFound ? source.range(of: query, options: [.caseInsensitive]) : result
+        searchMessage = wrapped.location == NSNotFound ? "No matches" : nil
+        match = wrapped.location == NSNotFound ? nil : wrapped
+    }
+
+    private func excerpt(in text: String, range: NSRange) -> ComposerDocument? {
+        guard range.length > 0, let selected = Range(range, in: text) else { return nil }
+        let excerpt = String(text[selected])
+        guard !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let firstLine = text[..<selected.lowerBound].count { $0.isNewline } + 1
+        let lastLine = firstLine + excerpt.count { $0.isNewline } - (excerpt.last?.isNewline == true ? 1 : 0)
+        let location = firstLine == lastLine ? "line \(firstLine)" : "lines \(firstLine)–\(lastLine)"
+        return .selection(excerpt, from: "\(file.id), \(location)")
+    }
+
+    private func ask(about excerpt: ComposerDocument) async {
+        guard !openingChat else { return }
+        openingChat = true
+        defer { openingChat = false }
+        do {
+            guard try await host.features().contains("createChat") else {
+                error = "This ResOS connection doesn’t support creating a chat."
+                return
+            }
+            let chat = try await host.createChat(id: chatID, project: projectID)
+            guard chat.id == chatID else { throw BridgeError.invalidResponse }
+            chatAttachment = excerpt
+            showChat = true
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct ProjectSourceReader: UIViewRepresentable {
+    let text: String
+    let match: NSRange?
+    let onSelection: (NSRange) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onSelection: onSelection) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.font = .monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize, weight: .regular)
+        view.adjustsFontForContentSizeCategory = true
+        view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        view.text = text
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.onSelection = onSelection
+        if coordinator.match != match {
+            coordinator.match = match
+            if let match {
+                view.selectedRange = match
+                view.scrollRangeToVisible(match)
+                Task { @MainActor in
+                    if coordinator.match == match { coordinator.onSelection(match) }
+                }
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var onSelection: (NSRange) -> Void
+        var match: NSRange?
+
+        init(onSelection: @escaping (NSRange) -> Void) { self.onSelection = onSelection }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            Task { @MainActor [weak self, weak textView] in
+                if let textView { self?.onSelection(textView.selectedRange) }
             }
         }
     }

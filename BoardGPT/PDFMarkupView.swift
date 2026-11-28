@@ -1,3 +1,4 @@
+import PDFKit
 import PencilKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -28,7 +29,7 @@ struct WorkspacePDFsView: View {
                                            description: Text("Import a PDF from Files or open one from the project file browser."))
                 }
             }
-            .navigationTitle("PDFs")
+            .navigationTitle("PDF Library")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
@@ -129,6 +130,7 @@ struct PDFMarkupView: View {
     let item: PDFMarkup
     var close: (() -> Void)?
     var attachToOpenChat: ((Screenshot) -> Void)?
+    var attachSelectionToOpenChat: ((ComposerDocument) -> Void)?
     var insideLinkedChat = false
 
     @AppStorage("chatInkTool") private var tool = ChatInkTool.pen
@@ -140,7 +142,13 @@ struct PDFMarkupView: View {
     @AppStorage("chatEraserSize") private var eraserSize = ChatEraserSize.medium
     @AppStorage("chatInkColor") private var color = ChatInkStyle.automaticColor
     @State private var fingerInk = false
-    @State private var drawingEnabled = true
+    @State private var drawingEnabled = false
+    @State private var readerDocument: PDFDocument?
+    @State private var selection: ComposerDocument?
+    @State private var selectedMatch: PDFSelection?
+    @State private var showingPages = false
+    @State private var showingSearch = false
+    @State private var selectionAttachment: ComposerDocument?
     @State private var undoRequest = UUID()
     @State private var canUndo = false
     @State private var pdf: MarkupPDF?
@@ -158,7 +166,14 @@ struct PDFMarkupView: View {
 
     var body: some View {
         Group {
-            if let page {
+            if !drawingEnabled, let readerDocument, page != nil {
+                PDFReadingView(document: readerDocument, library: library, item: item,
+                               pageNumber: pageNumber, match: selectedMatch,
+                               onPage: { number in
+                                   if !drawingEnabled, number != pageNumber { selectPage(number) }
+                               },
+                               onSelection: { selection = $0 })
+            } else if let page {
                 let displayedPage = pageNumber
                 let pageInkColor = color == ChatInkStyle.automaticColor ? 0x000000 : color
                 PDFDrawingPage(
@@ -201,6 +216,18 @@ struct PDFMarkupView: View {
                 Toggle(isOn: $drawingEnabled) { Label("Draw", systemImage: "pencil.tip") }
                     .toggleStyle(.button)
                     .disabled(page == nil)
+                if !drawingEnabled {
+                    Button("Pages", systemImage: "square.grid.2x2") { showingPages = true }
+                        .disabled(readerDocument == nil)
+                    Button("Find in PDF", systemImage: "magnifyingglass") { showingSearch = true }
+                        .disabled(readerDocument == nil)
+                }
+                if let selection, !drawingEnabled, !insideLinkedChat || attachSelectionToOpenChat != nil {
+                    Button("Ask about selection", systemImage: "text.bubble") {
+                        Task { await openChat(includingPage: false, selection: selection) }
+                    }
+                    .disabled(openingChat || failedSave)
+                }
                 if !insideLinkedChat || attachToOpenChat != nil {
                     Button("Ask about this page", systemImage: "bubble.left") {
                         Task { await openChat(includingPage: true) }
@@ -243,12 +270,38 @@ struct PDFMarkupView: View {
         .task {
             guard pdf == nil else { return }
             do {
-                hasChat = try library.record(item.id)?.hasChat == true
-                pdf = try MarkupPDF(data: Data(contentsOf: library.originalURL(item), options: .mappedIfSafe))
-                selectPage(1)
+                let record = try library.record(item.id) ?? item
+                hasChat = record.hasChat
+                let data = try Data(contentsOf: library.originalURL(item), options: .mappedIfSafe)
+                let markup = try MarkupPDF(data: data)
+                readerDocument = PDFDocument(data: data)
+                pdf = markup
+                selectPage(min(max(record.lastPage ?? 1, 1), markup.pageCount))
             } catch {
                 self.error = error.localizedDescription
             }
+        }
+        .sheet(isPresented: $showingPages) {
+            if let readerDocument {
+                PDFPagePicker(document: readerDocument) { number in
+                    selectPage(number)
+                    showingPages = false
+                }
+            }
+        }
+        .sheet(isPresented: $showingSearch) {
+            if let readerDocument {
+                PDFSearchView(document: readerDocument) { match in
+                    guard let foundPage = match.pages.first else { return }
+                    selectPage(readerDocument.index(for: foundPage) + 1)
+                    selectedMatch = match
+                    showingSearch = false
+                }
+            }
+        }
+        .onChange(of: drawingEnabled) {
+            selection = nil
+            selectedMatch = nil
         }
         .onChange(of: tool) { previous, value in
             if value == .eraser, previous != .eraser, lastDrawingTool != previous {
@@ -256,7 +309,8 @@ struct PDFMarkupView: View {
             }
         }
         .navigationDestination(isPresented: $showChat) {
-            ConversationView(host: host, projectID: projectID, chatID: item.chatID, initialScreenshot: attachment)
+            ConversationView(host: host, projectID: projectID, chatID: item.chatID,
+                             initialScreenshot: attachment, initialDocument: selectionAttachment)
         }
         .fileExporter(isPresented: $exporting, document: export, contentType: .pdf,
                       defaultFilename: (item.name as NSString).deletingPathExtension + " annotated") { result in
@@ -285,6 +339,10 @@ struct PDFMarkupView: View {
             self.drawing = drawing
             canUndo = false
             error = nil
+            if var record = try library.record(item.id), record.lastPage != number {
+                record.lastPage = number
+                try library.save(record)
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -311,11 +369,15 @@ struct PDFMarkupView: View {
         }
     }
 
-    private func openChat(includingPage: Bool) async {
+    private func openChat(includingPage: Bool, selection: ComposerDocument? = nil) async {
         guard let page, !openingChat, !failedSave else { return }
         openingChat = true
         defer { openingChat = false }
         do {
+            if let selection, let attachSelectionToOpenChat {
+                attachSelectionToOpenChat(selection)
+                return
+            }
             let screenshot = try includingPage
                 ? page.screenshot(with: drawing, context: "Page \(pageNumber) of \(item.name)") : nil
             if let screenshot, let attachToOpenChat {
@@ -335,11 +397,13 @@ struct PDFMarkupView: View {
                 }
                 let chat = try await host.createChat(id: item.chatID, project: projectID)
                 guard chat.id == item.chatID else { throw BridgeError.invalidResponse }
+                record = try library.record(item.id) ?? record
                 record.hasChat = true
                 try library.save(record)
             }
             hasChat = true
             attachment = screenshot
+            selectionAttachment = selection
             showChat = true
         } catch {
             self.error = error.localizedDescription

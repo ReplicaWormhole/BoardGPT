@@ -179,6 +179,59 @@ final class BoardGPTUITests: XCTestCase {
     }
 
     @MainActor
+    func testChatCanPinchZoom() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
+        app.launch()
+        app.buttons["Open sample conversation"].tap()
+
+        let message = app.webViews.staticTexts["How do we derive the normal equations?"]
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        let mode = app.buttons["chat-ink-mode"]
+        mode.tap()
+        let canvas = app.descendants(matching: .any)["chat-ink-canvas"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        let originalWidth = message.frame.width
+        canvas.pinch(withScale: 1.5, velocity: 1)
+        XCTAssertGreaterThan(message.frame.width, originalWidth * 1.2)
+        canvas.pinch(withScale: 0.5, velocity: -1)
+        XCTAssertEqual(message.frame.width, originalWidth, accuracy: 3)
+    }
+
+    @MainActor
+    func testChatPaperCanGrow() {
+        let app = XCUIApplication()
+        app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
+        app.launch()
+        app.buttons["Open sample conversation"].tap()
+        let mode = app.buttons["chat-ink-mode"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 10))
+        mode.tap()
+        let canvas = app.descendants(matching: .any)["chat-ink-canvas"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        let message = app.webViews.staticTexts["How do we derive the normal equations?"]
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        app.buttons["Add paper"].tap()
+        XCTAssertLessThan(message.frame.maxY, canvas.frame.minY)
+
+        let finger = app.buttons["Draw with finger"]
+        if !finger.isSelected { finger.tap() }
+        let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4))
+        let end = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.4))
+        start.press(forDuration: 0.15, thenDragTo: end)
+        XCTAssertEqual(canvas.value as? String, "1 strokes")
+
+        app.terminate()
+        app.launch()
+        app.buttons["Open sample conversation"].tap()
+        XCTAssertTrue(mode.waitForExistence(timeout: 10))
+        mode.tap()
+        XCTAssertEqual(canvas.value as? String, "1 strokes")
+        canvas.swipeUp()
+        XCTAssertLessThan(message.frame.maxY, canvas.frame.minY)
+    }
+
+    @MainActor
     func testComposerSendsSelectedModelAndThinkingLevel() throws {
         guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_COMPOSER"] == "1" else {
             throw XCTSkip("This check requires an isolated bridge with a composer fixture.")
@@ -516,12 +569,73 @@ final class BoardGPTUITests: XCTestCase {
     }
 
     @MainActor
+    func testDocumentReaderFindsAndPreviewsExcerpt() throws {
+        guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_READER"] == "1" else {
+            throw XCTSkip("This check requires a bridge with the document reader fixture.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-live-smoke")
+        app.launch()
+
+        let project = app.buttons["project-reader_fixture"]
+        XCTAssertTrue(project.waitForExistence(timeout: 15))
+        project.tap()
+        let files = app.buttons["project-files"].firstMatch
+        XCTAssertTrue(files.waitForExistence(timeout: 8), app.debugDescription)
+        files.tap()
+
+        let source = app.buttons["notes.tex"]
+        XCTAssertTrue(source.waitForExistence(timeout: 8))
+        source.tap()
+        let findFile = app.buttons["Find in file"]
+        XCTAssertTrue(findFile.waitForExistence(timeout: 8))
+        findFile.tap()
+        let fileQuery = app.textFields["Find in file"]
+        fileQuery.tap()
+        fileQuery.typeText("eigenvalue")
+        app.buttons["Find next"].tap()
+        let askSource = app.buttons["Ask about selection"]
+        XCTAssertTrue(askSource.waitForExistence(timeout: 8))
+        askSource.tap()
+        let sourceExcerpt = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "notes.tex, line 2")).firstMatch
+        XCTAssertTrue(sourceExcerpt.waitForExistence(timeout: 8))
+        sourceExcerpt.tap()
+        XCTAssertTrue(app.staticTexts["eigenvalue"].waitForExistence(timeout: 8))
+        app.buttons["Done"].tap()
+        let backToFile = app.navigationBars.buttons["notes.tex"]
+        XCTAssertTrue(backToFile.waitForExistence(timeout: 8))
+        backToFile.tap()
+        app.buttons["Done"].tap()
+
+        let pdf = app.buttons["paper.pdf"]
+        XCTAssertTrue(pdf.waitForExistence(timeout: 8))
+        pdf.tap()
+        let findPDF = app.buttons["Find in PDF"]
+        XCTAssertTrue(findPDF.waitForExistence(timeout: 8))
+        findPDF.tap()
+        let pdfQuery = app.textFields["Find in PDF"]
+        pdfQuery.tap()
+        pdfQuery.typeText("beta")
+        app.buttons["Find"].tap()
+        let result = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Page 2")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 8))
+        result.tap()
+        let ask = app.buttons["Ask about selection"]
+        XCTAssertTrue(ask.waitForExistence(timeout: 8))
+        ask.tap()
+        let pdfExcerpt = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "paper.pdf, page 2")).firstMatch
+        XCTAssertTrue(pdfExcerpt.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Remove paper.pdf, page 2"].exists)
+    }
+
+    @MainActor
     func testLiveProjectPDFMarkupAndLinkedChat() throws {
         guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_PDF"] == "1" else {
             throw XCTSkip("This check requires an isolated ResOS bridge with the PDF fixture project.")
         }
         let app = XCUIApplication()
         app.launchArguments.append("--boardgpt-live-smoke")
+        app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
         app.launch()
         let project = app.buttons["project-pdf_fixture"]
         XCTAssertTrue(project.waitForExistence(timeout: 15))
@@ -534,9 +648,13 @@ final class BoardGPTUITests: XCTestCase {
         paper.tap()
 
         let canvas = app.descendants(matching: .any)["pdf-drawing-canvas"].firstMatch
+        let pages = app.buttons["Pages"]
+        XCTAssertTrue(pages.waitForExistence(timeout: 10))
+        pages.tap()
+        app.buttons["Page 2"].tap()
+        app.navigationBars["paper + draft.pdf"].buttons["Draw"].tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))
         let next = app.buttons["Next page"]
-        next.tap()
         XCTAssertEqual(app.staticTexts["pdf-page-number"].label, "Page 2 of 2")
         app.buttons["Draw with finger"].tap()
         let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.30))
@@ -563,8 +681,11 @@ final class BoardGPTUITests: XCTestCase {
         XCTAssertTrue(prompt.waitForExistence(timeout: 15))
 
         app.buttons["Open linked PDF"].tap()
+        let pageNumber = app.staticTexts["pdf-page-number"]
+        XCTAssertTrue(pageNumber.waitForExistence(timeout: 8))
+        XCTAssertEqual(pageNumber.label, "Page 2 of 2")
+        app.navigationBars["paper + draft.pdf"].buttons["Draw"].tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 8))
-        next.tap()
         XCTAssertEqual(canvas.value as? String, "1 strokes")
     }
 

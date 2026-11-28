@@ -21,10 +21,12 @@ struct PDFMarkupTests {
         try library.save(ink, for: item, page: 2)
         var linked = item
         linked.hasChat = true
+        linked.lastPage = 2
         try library.save(linked)
 
         let reopened = PDFMarkupLibrary(namespace: "test host", projectID: "one", base: base)
         #expect(try reopened.add(bytes, name: "paper.pdf", projectPath: path).id == item.id)
+        #expect(try reopened.record(item.id)?.lastPage == 2)
         #expect(try reopened.record(item.id)?.chatID == item.chatID)
         #expect(try reopened.record(item.id)?.hasChat == true)
         #expect(try reopened.drawing(for: item, page: 1).strokes.isEmpty)
@@ -34,6 +36,7 @@ struct PDFMarkupTests {
 
         let revision = try reopened.add(fixture(rotation: 90), name: "paper.pdf", projectPath: path)
         #expect(revision.id != item.id)
+        #expect(try reopened.record(revision.id)?.lastPage == nil)
         #expect(try reopened.drawing(for: revision, page: 2).strokes.isEmpty)
         #expect(try reopened.record(item.id)?.hasChat == true)
         let other = PDFMarkupLibrary(namespace: "test host", projectID: "two", base: base)
