@@ -6,6 +6,7 @@
 - [x] Use **Agent** and **Chat** modes. Default to **Agent** where ResOS authorizes project writes and remember the choice per chat.
 - [x] List available models by name and send the selected model ID explicitly.
 - [x] Verify that tool options align with the toolbar when docked at each edge on a physical iPad.
+- [x] Install and launch BoardGPT build `f932f2f` on the physical iPad.
 - [ ] Verify live activity on a physical, paired iPad.
 - [x] Use Latin Modern Roman for LaTeX-style chat prose and preserve the layout of previously annotated chats.
 - [x] Fix Markdown pipe-table rendering in chats and discussions. Use the round-robin example from the iPad screenshot to verify that headers and rows render as a table and LaTeX inside cells stays in the correct column.
@@ -38,7 +39,8 @@ See [Project files and documents](SPEC.md#project-files-and-documents) for the r
 - [x] Define PDF page extraction and reordering.
 - [x] Define project file rename and move.
 - [x] Install and restart ResOS build `83dc62b` on the ThinkPad. The authenticated bridge now advertises downloads, chat renaming, and live run controls.
-- [ ] Install ResOS build `916e1c5` for activity dates and PDF cache validation, then verify file downloads and project saves from the paired iPad.
+- [x] Install and restart ResOS build `916e1c5` on the ThinkPad. The authenticated bridge returns recorded activity dates and sends HTTP 304 for an unchanged project PDF after validating its ETag.
+- [ ] Verify file downloads and project saves from the paired iPad.
 
 ## Longer-term storage and sync
 
