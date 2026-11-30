@@ -1,5 +1,13 @@
 # Next BoardGPT iPad session
 
+## Next priorities
+
+1. [ ] Give the iPad app a visual polish pass. Refine typography, color, spacing, icon styling, and the appearance of the grid, sidebars, and toolbars so the workspace, chat, and reader feel cohesive. Review the result in light and dark mode, in portrait and landscape.
+2. [ ] Expand file discussions into a two-way workflow. From a file, start a discussion or add the file to an existing chat. Show each linked file as a tappable item in the chat, with its name and optional page, line, or selected excerpt. Reopen the source from the chat and return to the same conversation. Reuse the existing linked-PDF flow and extend it to supported text files such as Markdown, LaTeX, and code. Keep the file reference with the chat across relaunches.
+3. [ ] Let users delete chats and individual nested discussions from their menus. Confirm what will be deleted, including any replies or discussions beneath the selected item. Deleting a nested discussion keeps its parent chat and sibling discussions available, and deleted items disappear from search and Recent answers.
+
+## Chat and iPad verification
+
 - [x] Verify pinch-to-zoom and the original Pencil options fix on iPad.
 - [x] Align tool options with the docked toolbar on every edge.
 - [x] Show expandable, native SwiftUI run activity above the composer and remove the per-reply saved-input display.
@@ -28,7 +36,7 @@
 See [Project files and documents](SPEC.md#project-files-and-documents) for the reader behavior and file requirements.
 
 - [x] Revalidate cached project PDFs with ResOS and reuse unchanged files. Open the requested or last-read page and generate thumbnails when the page picker is opened.
-- [ ] Measure first-open and reopen time for large or complex PDFs on a physical, paired iPad.
+- [ ] Measure first-open and reopen time for large or complex PDFs on a physical, paired iPad. The initial hands-on check was positive. Timed measurements remain open.
 - [x] Make project file links in chat tappable. Open the file in BoardGPT's reader, jump to the referenced page or line when provided, and return to the same place in the chat with its draft intact.
 - [x] Let users discuss a file with the AI from inside the reader. While reading a PDF, ask about the document, current page, or selection, keep editable notes and Pencil markup on the page, and return from the linked chat to the same reading position.
 - [ ] Verify full-screen reading, Apple Pencil markup, and linked-PDF reopening on a physical, paired iPad. The simulator passed reading, finger markup, and reopening the annotated page through an isolated bridge fixture.
@@ -37,7 +45,9 @@ See [Project files and documents](SPEC.md#project-files-and-documents) for the r
 - [x] Add explicit **Edit** and **Save** for text files. ResOS checks write permissions and the file revision, and BoardGPT preserves the draft if the Linux file changes.
 - [x] Let authorized users save an annotated PDF as a new project file.
 - [x] Define PDF page extraction and reordering.
+- [ ] Implement PDF page extraction and reordering from the page overview.
 - [x] Define project file rename and move.
+- [ ] Implement project file rename and move with permission and destination collision checks.
 - [x] Install and restart ResOS build `83dc62b` on the ThinkPad. The authenticated bridge now advertises downloads, chat renaming, and live run controls.
 - [x] Install and restart ResOS build `916e1c5` on the ThinkPad. The authenticated bridge returns recorded activity dates and sends HTTP 304 for an unchanged project PDF after validating its ETag.
 - [ ] Verify file downloads and project saves from the paired iPad.
