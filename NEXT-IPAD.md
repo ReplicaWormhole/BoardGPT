@@ -10,6 +10,7 @@
 
 ## Interactive chat canvas
 
+- [x] Apply the graphite visual palette to the chat workspace, including the sidebar, composer, Pencil tools, and selection menu. Review the dark canvas and light selection menu on the simulator.
 - [ ] Let the agent insert drawings and diagrams as canvas objects. Start with drawings the user can select, move, resize, and annotate with Apple Pencil, then extend the same interaction to other agent-created objects. Keep drawings with the conversation so both the user and agent can refer back to them in follow-ups.
 - [ ] Let users move and resize individual question and answer blocks on the canvas. Save their positions and sizes per conversation, preserve the original message order for follow-ups, and keep linked discussions and existing Pencil annotations usable after layout changes.
 - [x] Float the composer over the chat canvas. Keep it within reach near the bottom and above the keyboard when typing. Continue the paper background behind it and let users pan and draw in the space beside and below it. Keep the latest message reachable with the composer visible.

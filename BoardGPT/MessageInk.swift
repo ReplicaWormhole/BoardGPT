@@ -638,7 +638,7 @@ struct ChatInkToolbar: View {
                     .rotationEffect(.degrees(vertical ? 90 : 0))
                     .foregroundStyle(.secondary)
                     .frame(width: vertical ? 44 : 40, height: vertical ? 40 : 44)
-                    .background(.regularMaterial, in: Capsule())
+                    .boardPanel(in: Capsule())
                     .accessibilityHidden(true)
                     .overlay {
                         InkToolbarGrip { translation, location, state in
@@ -805,8 +805,9 @@ struct ChatInkToolbar: View {
                     } label: {
                         Image(systemName: kind.icon)
                             .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(selection == kind ? BoardPalette.accent : BoardPalette.control)
                             .frame(width: 44, height: 44)
-                            .background(selection == kind ? Color.accentColor.opacity(0.22) : .clear, in: Capsule())
+                            .background(selection == kind ? BoardPalette.selected : .clear, in: Capsule())
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(kind.title)
@@ -815,7 +816,7 @@ struct ChatInkToolbar: View {
                 }
             }
             .padding(vertical ? .vertical : .horizontal, 3)
-            .background(.regularMaterial, in: Capsule())
+            .boardPanel(in: Capsule())
 
             controls {
                 Button("Undo stroke", systemImage: "arrow.uturn.backward", action: onUndo)
@@ -827,7 +828,7 @@ struct ChatInkToolbar: View {
                 } label: {
                     Image(systemName: "hand.draw")
                         .frame(width: 44, height: 44)
-                        .background(fingerInk ? Color.accentColor.opacity(0.22) : .clear, in: Capsule())
+                        .background(fingerInk ? BoardPalette.selected : .clear, in: Capsule())
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Draw with finger")
@@ -847,7 +848,7 @@ struct ChatInkToolbar: View {
                 }
             }
             .padding(vertical ? .vertical : .horizontal, 3)
-            .background(.regularMaterial, in: Capsule())
+            .boardPanel(in: Capsule())
         }
     }
 
@@ -861,14 +862,14 @@ struct ChatInkToolbar: View {
                     Label(mode.title, systemImage: mode.icon)
                         .font(.subheadline)
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(selectionMode == mode ? Color.accentColor.opacity(0.22) : .clear, in: Capsule())
+                        .background(selectionMode == mode ? BoardPalette.selected : .clear, in: Capsule())
                         .contentShape(Rectangle())
                 }
                 .accessibilityAddTraits(selectionMode == mode ? .isSelected : [])
             }
         }
         .padding(.horizontal, 3)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: vertical ? 14 : 22))
+        .boardPanel(in: RoundedRectangle(cornerRadius: vertical ? 14 : 22))
     }
 
     private func strokeOptions(vertical: Bool) -> some View {
@@ -893,7 +894,7 @@ struct ChatInkToolbar: View {
                                 .strokeBorder(.primary, lineWidth: 1.5)
                                 .frame(width: 8 + CGFloat(size.rawValue) * 6, height: 8 + CGFloat(size.rawValue) * 6)
                                 .frame(width: 44, height: 44)
-                                .background(eraserSize == size ? Color.accentColor.opacity(0.22) : .clear, in: Capsule())
+                                .background(eraserSize == size ? BoardPalette.selected : .clear, in: Capsule())
                                 .contentShape(Rectangle())
                         }
                         .accessibilityLabel("\(size.title) eraser")
@@ -908,7 +909,7 @@ struct ChatInkToolbar: View {
                     } label: {
                         Image(systemName: mode == .whole ? "eraser.fill" : "eraser")
                             .frame(width: 44, height: 44)
-                            .background(eraserMode == mode ? Color.accentColor.opacity(0.22) : .clear, in: Capsule())
+                            .background(eraserMode == mode ? BoardPalette.selected : .clear, in: Capsule())
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(mode.title)
@@ -925,7 +926,7 @@ struct ChatInkToolbar: View {
             }
         }
         .padding(vertical ? .vertical : .horizontal, 6)
-        .background(.regularMaterial, in: Capsule())
+        .boardPanel(in: Capsule())
     }
 
     private func colorButtons(vertical: Bool) -> some View {
@@ -952,7 +953,7 @@ struct ChatInkToolbar: View {
                 .frame(width: 44, height: 44)
         }
         .padding(vertical ? .vertical : .horizontal, 3)
-        .background(.regularMaterial, in: Capsule())
+        .boardPanel(in: Capsule())
         .disabled(tool == .eraser)
     }
 
@@ -967,7 +968,7 @@ struct ChatInkToolbar: View {
                         .fill(swatch(for: color).opacity(strokeOpacity))
                         .frame(width: 19, height: 2 + CGFloat(width.rawValue) * 2)
                         .frame(width: 44, height: 44)
-                        .background(size == width ? Color.accentColor.opacity(0.22) : .clear, in: Capsule())
+                        .background(size == width ? BoardPalette.selected : .clear, in: Capsule())
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(width.title)
@@ -987,7 +988,7 @@ struct ChatInkToolbar: View {
             }
         }
         .padding(vertical ? .vertical : .horizontal, 3)
-        .background(.regularMaterial, in: Capsule())
+        .boardPanel(in: Capsule())
         .disabled(tool == .eraser)
     }
 

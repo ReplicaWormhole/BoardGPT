@@ -5,16 +5,27 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline'; font-src 'self' file:; img-src data:;">
 <title>Conversation messages</title>
 <style>
-  :root { color-scheme: light dark; font: 16px system-ui; -webkit-text-size-adjust: none; }
-  body { margin: 0; color: CanvasText; background: transparent; }
+  :root {
+    color-scheme: light dark;
+    font: 16px system-ui;
+    -webkit-text-size-adjust: none;
+    --text: light-dark(#242932, #e9e7e2);
+    --muted: light-dark(#525d70, #b7bfcd);
+    --accent: light-dark(#365985, #9db4ef);
+    --edge: light-dark(#d9dfe8, #343b48);
+    --panel: light-dark(#fdfdfc, #232832);
+    --selected: light-dark(#dde6f4, #29374a);
+  }
+  body { margin: 0; color: var(--text); background: transparent; }
+  ::selection { background: light-dark(#c9d8ee, #40577c); color: var(--text); }
   #paper { overflow: clip; }
   main { box-sizing: border-box; margin: 0; padding: 16px 20px; transform-origin: top left; }
   article { display: flex; flex-direction: column; align-items: flex-start; margin-bottom: 20px; }
   article[data-role="user"] { align-items: flex-end; }
   .message { max-width: 100%; min-width: 0; box-sizing: border-box; padding: 8px 12px; }
-  article[data-role="user"] .message { background: light-dark(#e8eef4, #243243); border-radius: 12px; }
-  .author { color: light-dark(#56616b, #c0c5cf); font: 12px system-ui; margin-bottom: 4px; }
-  .empty { color: GrayText; text-align: center; }
+  article[data-role="user"] .message { background: light-dark(#e7edf5, #253246); border-radius: 12px; }
+  .author { color: var(--muted); font: 12px system-ui; margin-bottom: 4px; }
+  .empty { color: var(--muted); text-align: center; }
   @font-face { font-family: "Latin Modern Roman"; src: url(lmroman10-regular.otf) format("opentype"); }
   @font-face { font-family: "Latin Modern Roman"; src: url(lmroman10-italic.otf) format("opentype"); font-style: italic; }
   @font-face { font-family: "Latin Modern Roman"; src: url(lmroman10-bold.otf) format("opentype"); font-weight: 700; }
@@ -25,20 +36,23 @@
   .chat-rich > :first-child { margin-top: 0; }
   .chat-rich > :last-child { margin-bottom: 0; }
   .chat-rich pre { overflow-x: auto; white-space: pre-wrap; }
-  .chat-rich blockquote { border-inline-start: 2px solid GrayText; margin-inline: 0; padding-inline-start: 10px; }
+  .chat-rich blockquote { border-inline-start: 2px solid var(--edge); margin-inline: 0; padding-inline-start: 10px; }
   .chat-table { overflow-x: auto; }
   .chat-table table { border-collapse: collapse; }
-  .chat-table th, .chat-table td { border: 1px solid GrayText; padding: 6px 9px; }
-  .chat-file-link { color: LinkText; text-decoration: underline; cursor: pointer; }
-  .discussion-source { margin: 0 0 18px; padding: 10px 14px; border-inline-start: 2px solid GrayText; overflow-wrap: anywhere; }
+  .chat-table th, .chat-table td { border: 1px solid var(--edge); padding: 6px 9px; }
+  .chat-file-link { color: var(--accent); text-decoration: underline; cursor: pointer; }
+  .discussion-source { margin: 0 0 18px; padding: 10px 14px; border-inline-start: 2px solid var(--edge); overflow-wrap: anywhere; }
   .discussion-source button { margin-top: 8px; }
   .chat-display-math { display: block; overflow-x: auto; padding: 8px 0; }
-  mark { background: light-dark(#e0edff, #344c64); color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+  mark { background: var(--selected); color: inherit; text-decoration: underline; text-underline-offset: 3px; }
   mark[data-focus] { background: light-dark(#ffe99d, #675623); }
   [hidden] { display: none !important; }
-  aside { position: fixed; z-index: 1; display: flex; flex-wrap: wrap; user-select: none; gap: 4px; padding: 5px; box-sizing: border-box; max-width: calc(100% - 16px); background: Canvas; border: 1px solid GrayText; border-radius: 10px; }
-  button { border: 0; border-radius: 7px; background: light-dark(#234261, #c8e0fa); color: light-dark(white, #142a42); padding: 7px 11px; min-height: 44px; font: 15px system-ui; }
-  .message-action { margin: 6px 8px 0 0; background: light-dark(#edf2f7, #26394d); color: CanvasText; }
+  aside { position: fixed; z-index: 1; display: flex; flex-wrap: wrap; user-select: none; gap: 0; padding: 0; box-sizing: border-box; max-width: calc(100% - 16px); overflow: hidden; background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; box-shadow: 0 5px 16px #0003; }
+  button { border: 0; border-radius: 8px; background: var(--selected); color: var(--accent); padding: 7px 11px; min-height: 44px; font: 15px system-ui; }
+  aside button { background: transparent; color: var(--text); border-radius: 0; }
+  aside button + button { border-inline-start: 1px solid var(--edge); }
+  aside button:active, aside button:focus-visible { background: var(--selected); }
+  .message-action { margin: 6px 8px 0 0; }
 </style>
 <div id="paper"><main aria-label="Conversation messages"></main></div>
 <aside aria-label="Selection actions" hidden></aside>

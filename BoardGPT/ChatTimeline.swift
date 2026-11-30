@@ -260,6 +260,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         self.webView = webView
         self.inkStore = inkStore
         super.init(frame: .zero)
+        backgroundColor = BoardPalette.canvasUI
         clipsToBounds = true
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         addSubview(webView)
@@ -606,7 +607,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
     private func drawPage(_ page: CGPDFPage, ink: PKDrawing, rect: CGRect, layout: ChatPageLayout,
                           height: CGFloat? = nil, in context: CGContext) {
         let bounds = CGRect(x: 0, y: 0, width: rect.width, height: height ?? rect.height)
-        context.setFillColor(UIColor.systemBackground.resolvedColor(with: traitCollection).cgColor)
+        context.setFillColor(BoardPalette.canvasUI.resolvedColor(with: traitCollection).cgColor)
         context.fill(bounds)
         paperView.drawLines(in: context, bounds: bounds, scale: layout.paperScale,
                             phase: CGPoint(x: layout.paperOrigin, y: -rect.minY))
@@ -695,8 +696,7 @@ private final class ChatPaperView: UIView {
     func drawLines(in context: CGContext, bounds: CGRect, scale: CGFloat, phase: CGPoint) {
         guard style.pattern != .plain else { return }
         let spacing = max(4, style.lineSpacing * scale)
-        let alpha = traitCollection.userInterfaceStyle == .dark ? 0.25 : 0.18
-        context.setStrokeColor(UIColor.systemBlue.resolvedColor(with: traitCollection).withAlphaComponent(alpha).cgColor)
+        context.setStrokeColor(BoardPalette.paperLineUI.resolvedColor(with: traitCollection).cgColor)
         context.setLineWidth(1 / max(1, contentScaleFactor))
         for y in stride(from: phase.y.truncatingRemainder(dividingBy: spacing), to: bounds.height, by: spacing) {
             context.move(to: CGPoint(x: 0, y: y))

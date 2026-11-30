@@ -48,10 +48,10 @@ struct ChatPageSidebar: View {
                         Button { pages.page?.jumpToPage(index) } label: {
                             ChatPageThumbnail(page: pages.page, index: index)
                                 .padding(4)
-                                .background(.background, in: RoundedRectangle(cornerRadius: 8))
+                                .background(BoardPalette.panel, in: RoundedRectangle(cornerRadius: 8))
                                 .overlay {
                                     if index == pages.current {
-                                        RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
+                                        RoundedRectangle(cornerRadius: 8).strokeBorder(BoardPalette.accent, lineWidth: 2)
                                     }
                                 }
                         }
@@ -66,8 +66,8 @@ struct ChatPageSidebar: View {
             .onAppear { scroll.scrollTo(pages.current, anchor: .center) }
         }
         .frame(width: 154)
-        .background(.regularMaterial)
-        .overlay(alignment: .leading) { Divider() }
+        .background(BoardPalette.sidebar)
+        .overlay(alignment: .leading) { Rectangle().fill(BoardPalette.edge).frame(width: 1) }
         .accessibilityIdentifier("chat-page-overview")
     }
 }

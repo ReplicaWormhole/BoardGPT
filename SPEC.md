@@ -25,6 +25,8 @@ The composer supports on-device dictation where iPadOS provides a supported spee
 
 The composer floats above the writable canvas near the bottom of the window and rises with the keyboard. Paper continues behind it. The margins around the composer remain available for panning and Pencil input, and the chat can scroll its latest message above the composer. Plain, ruled, and grid paper cover the full writable viewport and stay registered with the ink when zooming or panning.
 
+In Dark appearance, use graphite for the canvas and sidebar, a faint slate grid, warm off-white conversation text, and a muted blue-gray fill for the selected chat and user messages. Use matching raised surfaces for the composer and floating tools. The selection menu has one surface with subtle dividers. Light appearance uses the same surface hierarchy with pale neutrals and a deeper blue accent. Keep the existing layout and message typography metrics so saved ink stays aligned.
+
 **Navigate and export a chat.** The top-right **Page overview** opens a scrollable sidebar of numbered thumbnails and highlights the page at the top of the canvas. Tap a thumbnail to jump to that page. Use a consistent page height in canvas coordinates so page numbers stay the same while zooming. **Export PDF** shares the entire canvas as a paginated PDF through the system share sheet, including visible Pencil ink and added paper. Export keeps the chat open at its current reading position.
 
 Pinch below the fitted scale to make the chat and its existing ink smaller together. Draw in the exposed space beside and below the chat. The extent needed by saved strokes remains reachable when zooming or reopening the chat, and PDF export includes those strokes.

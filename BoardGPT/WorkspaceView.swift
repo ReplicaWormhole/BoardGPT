@@ -224,7 +224,7 @@ private struct ProjectsView: View {
                 if !sidebarVisible {
                     HStack { sidebarToggle; Spacer() }
                         .padding(.horizontal, 8)
-                        .background(.bar)
+                        .background(BoardPalette.sidebar)
                 }
                 ConversationNavigation(deletedChats: deletedChats) { _ in
                     Group {
@@ -312,6 +312,7 @@ private struct ProjectsView: View {
             Image(systemName: "sidebar.left")
                 .frame(width: 44, height: 44)
         }
+        .tint(BoardPalette.control)
         .accessibilityLabel(sidebarVisible ? "Hide sidebar" : "Show sidebar")
         .accessibilityIdentifier("workspace-sidebar-toggle")
     }
@@ -340,6 +341,8 @@ private struct ProjectsView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(BoardPalette.sidebar, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if sidebarVisible { sidebarToggle }
@@ -367,7 +370,8 @@ private struct ProjectsView: View {
                 }
             }
         }
-        .background(.background)
+        .background(BoardPalette.sidebar)
+        .tint(BoardPalette.control)
         .sheet(isPresented: $showingProjects) {
             NavigationStack {
                 projectList
@@ -789,7 +793,11 @@ private struct ChatsView: View {
             }
             .padding(.leading, CGFloat(min(row.depth, 3)) * 12)
             .listRowSeparator(.hidden)
+            .listRowBackground(RoundedRectangle(cornerRadius: 10).fill(selection == chat.id ? BoardPalette.selected : .clear))
         }
+        .scrollContentBackground(.hidden)
+        .background(BoardPalette.sidebar)
+        .foregroundStyle(BoardPalette.text)
         .overlay {
             if let error {
                 ContentUnavailableView("Can’t load conversations", systemImage: "exclamationmark.circle", description: Text(error))
@@ -829,10 +837,10 @@ private struct ChatsView: View {
                 .padding(.leading, 12)
                 .padding(.trailing, chatQuery.isEmpty ? 12 : 0)
                 .frame(minHeight: 44)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                .background(BoardPalette.panel, in: RoundedRectangle(cornerRadius: 12))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(.bar)
+                .background(BoardPalette.sidebar)
             }
         }
         .confirmationDialog("Delete conversation?", isPresented: Binding(
@@ -1273,14 +1281,22 @@ struct ConversationView: View {
         }
     }
 
-    private var interactiveTimeline: some View {
+    private var styledTimeline: some View {
         timelineContent
         .navigationTitle(conversation?.title ?? "Conversation")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { conversationToolbar }
+        .toolbarBackground(BoardPalette.canvas, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .background(BoardPalette.canvas)
+        .tint(BoardPalette.control)
         .overlay(alignment: .bottom) {
-            composer.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+            composer.tint(BoardPalette.accent).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
         }
+    }
+
+    private var interactiveTimeline: some View {
+        styledTimeline
         .onChange(of: workspaceRenamedChat) { _, renamed in
             guard let renamed else { return }
             if renamed.id == chatID { conversation?.title = renamed.title }
@@ -1859,13 +1875,8 @@ struct ConversationView: View {
                 }
             }
             .padding(12)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
-            .overlay {
-                RoundedRectangle(cornerRadius: 24)
-                    .strokeBorder(.quaternary)
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
+            .foregroundStyle(BoardPalette.text)
+            .boardPanel(in: RoundedRectangle(cornerRadius: 24))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
