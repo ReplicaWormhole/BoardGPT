@@ -12,6 +12,7 @@ struct ChatTimeline: UIViewRepresentable {
         let messages: [BridgeMessage]
         let discussions: [BridgeDiscussion]
         let canDiscuss: Bool
+        let canOpenFiles: Bool
         let source: BridgeAnchor?
         let focus: BridgeAnchor?
         let focusRequest: UUID
@@ -39,6 +40,7 @@ struct ChatTimeline: UIViewRepresentable {
     let onSource: (BridgeAnchor) -> Void
     let onRefresh: () async -> Void
     let onImage: (String) -> Void
+    let onFile: (ProjectFileLink) -> Void
     let pages: ChatPages
 
     func makeCoordinator() -> Coordinator {
@@ -81,6 +83,7 @@ struct ChatTimeline: UIViewRepresentable {
         context.coordinator.onSource = onSource
         context.coordinator.onRefresh = onRefresh
         context.coordinator.onImage = onImage
+        context.coordinator.onFile = onFile
         context.coordinator.snapshot = snapshot
         context.coordinator.render(in: page.webView)
         if let addPaperRequest, context.coordinator.addPaperRequest != addPaperRequest {
@@ -105,6 +108,7 @@ struct ChatTimeline: UIViewRepresentable {
         var onSource: ((BridgeAnchor) -> Void)?
         var onRefresh: (() async -> Void)?
         var onImage: ((String) -> Void)?
+        var onFile: ((ProjectFileLink) -> Void)?
         private var ready = false
         private var rendered: Snapshot?
 
@@ -159,6 +163,8 @@ struct ChatTimeline: UIViewRepresentable {
             if let id = body["image"] as? String,
                snapshot.messages.contains(where: { $0.id == id && $0.imageId != nil }) {
                 onImage?(id)
+            } else if snapshot.canOpenFiles, let target = body["projectFile"] as? String, let link = ProjectFileLink(target) {
+                onFile?(link)
             } else if !snapshot.canDiscuss {
                 return
             } else if body["viewSource"] as? Bool == true, let source = snapshot.source {

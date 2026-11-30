@@ -9,6 +9,26 @@ struct BridgeChat: Decodable, Hashable, Identifiable {
     let id: String
     let title: String
     let parentId: String?
+    var lastActivity: Double? = nil
+
+    static func orderedByActivity(_ chats: [Self]) -> [Self] {
+        let parents = Dictionary(chats.map { ($0.id, $0.parentId) }, uniquingKeysWith: { first, _ in first })
+        var times: [String: Double] = [:]
+        for chat in chats {
+            guard let date = chat.lastActivity, date.isFinite else { continue }
+            var ancestor: String? = chat.id
+            var visited: Set<String> = []
+            while let id = ancestor, visited.insert(id).inserted {
+                times[id] = max(times[id] ?? -.infinity, date)
+                ancestor = parents[id] ?? nil
+            }
+        }
+        return chats.enumerated().sorted { lhs, rhs in
+            let a = times[lhs.element.id] ?? -.infinity
+            let b = times[rhs.element.id] ?? -.infinity
+            return a == b ? lhs.offset < rhs.offset : a > b
+        }.map(\.element)
+    }
 }
 
 struct BridgeRecentAnswer: Decodable, Identifiable {
@@ -326,20 +346,28 @@ struct ResOSBridge {
     }
 
     func downloadFile(project: String, path: String) async throws -> Data {
-        try await downloadWorkspaceFile(project: project, path: path, route: "workspace-download",
-                                        mimeType: "application/octet-stream")
+        guard let data = try await downloadWorkspaceFile(project: project, path: path, route: "workspace-download",
+                                                          mimeType: "application/octet-stream") else {
+            throw BridgeError.invalidResponse
+        }
+        return data
     }
 
-    func pdf(project: String, path: String) async throws -> Data {
+    func pdf(project: String, path: String, knownRevision: String?) async throws -> Data? {
         try await downloadWorkspaceFile(project: project, path: path, route: "workspace-pdf",
-                                        mimeType: "application/pdf")
+                                        mimeType: "application/pdf", knownRevision: knownRevision)
     }
 
-    private func downloadWorkspaceFile(project: String, path: String, route: String, mimeType: String) async throws -> Data {
-        let request = try makeRequest(["v1", "projects", project, route], accept: mimeType, relativePath: path)
+    private func downloadWorkspaceFile(project: String, path: String, route: String, mimeType: String,
+                                       knownRevision: String? = nil) async throws -> Data? {
+        var request = try makeRequest(["v1", "projects", project, route], accept: mimeType, relativePath: path)
+        if let knownRevision { request.setValue("\"\(knownRevision)\"", forHTTPHeaderField: "If-None-Match") }
         let (url, response) = try await session.download(for: request)
         defer { try? FileManager.default.removeItem(at: url) }
         guard let http = response as? HTTPURLResponse else { throw BridgeError.invalidResponse }
+        if http.statusCode == 304, let knownRevision, http.value(forHTTPHeaderField: "ETag") == "\"\(knownRevision)\"" {
+            return nil
+        }
         guard http.statusCode == 200 else {
             let file = try FileHandle(forReadingFrom: url)
             defer { try? file.close() }

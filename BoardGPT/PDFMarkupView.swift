@@ -71,6 +71,8 @@ struct ProjectPDFPreview: View {
     let projectID: String
     let path: String
     let name: String
+    var initialPage: Int?
+    var close: (() -> Void)?
 
     @State private var item: PDFMarkup?
     @State private var error: String?
@@ -83,7 +85,7 @@ struct ProjectPDFPreview: View {
             Group {
                 if let item {
                     PDFMarkupView(host: host, projectID: projectID, library: library, item: item,
-                                  close: { dismiss() })
+                                  initialPage: initialPage, close: closePreview)
                 } else if let error {
                     ContentUnavailableView {
                         Label("Can’t open PDF", systemImage: "doc")
@@ -98,19 +100,23 @@ struct ProjectPDFPreview: View {
             }
             .toolbar {
                 if item == nil {
-                    ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) { Button("Done", action: closePreview) }
                 }
             }
         }
         .task(id: attempt) {
             do {
-                guard try await host.features().contains("projectPDFs") else {
-                    error = "Update ResOS to open project PDFs here. You can also import a copy from Files."
-                    return
-                }
-                let data = try await host.pdf(project: projectID, path: path)
+                let library = self.library
+                let cached = try await Task.detached(priority: .userInitiated) { try library.cachedPDF(at: path) }.value
+                let data = try await host.pdf(project: projectID, path: path, knownRevision: cached?.revision)
                 try Task.checkCancellation()
-                item = try library.add(data, name: name, projectPath: path)
+                if let data {
+                    item = try await Task.detached(priority: .userInitiated) {
+                        try library.add(data, name: name, projectPath: path)
+                    }.value
+                } else {
+                    item = cached
+                }
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
@@ -121,6 +127,10 @@ struct ProjectPDFPreview: View {
         error = nil
         attempt += 1
     }
+
+    private func closePreview() {
+        if let close { close() } else { dismiss() }
+    }
 }
 
 struct PDFMarkupView: View {
@@ -128,6 +138,7 @@ struct PDFMarkupView: View {
     let projectID: String
     let library: PDFMarkupLibrary
     let item: PDFMarkup
+    var initialPage: Int? = nil
     var close: (() -> Void)?
     var attachToOpenChat: ((Screenshot) -> Void)?
     var attachSelectionToOpenChat: ((ComposerDocument) -> Void)?
@@ -149,6 +160,9 @@ struct PDFMarkupView: View {
     @State private var selectedMatch: PDFSelection?
     @State private var showingPages = false
     @State private var showingSearch = false
+    @State private var showingNote = false
+    @State private var noteDraft = ""
+    @State private var noteError: String?
     @State private var selectionAttachment: ComposerDocument?
     @State private var undoRequest = UUID()
     @State private var canUndo = false
@@ -240,11 +254,20 @@ struct PDFMarkupView: View {
                     .disabled(page == nil || openingChat || failedSave)
                 }
                 Menu("PDF actions", systemImage: "ellipsis.circle") {
-                    if !insideLinkedChat, hasChat {
-                        Button("Open linked chat", systemImage: "link") {
+                    if !insideLinkedChat {
+                        Button(hasChat ? "Open linked chat" : "Discuss document", systemImage: "link") {
                             Task { await openChat(includingPage: false) }
                         }
+                        .disabled(page == nil || openingChat || failedSave)
                     }
+                    Button("Page notes", systemImage: "note.text") {
+                        do {
+                            noteDraft = try library.note(for: item, page: pageNumber)
+                            noteError = nil
+                            showingNote = true
+                        } catch { self.error = error.localizedDescription }
+                    }
+                    .disabled(page == nil)
                     Button("Export annotated PDF", systemImage: "square.and.arrow.up", action: exportPDF)
                     if canSaveProjectPDF {
                         Button("Save annotated PDF to project", systemImage: "doc.badge.plus") {
@@ -282,11 +305,13 @@ struct PDFMarkupView: View {
             do {
                 let record = try library.record(item.id) ?? item
                 hasChat = record.hasChat
-                let data = try Data(contentsOf: library.originalURL(item), options: .mappedIfSafe)
-                let markup = try MarkupPDF(data: data)
-                readerDocument = PDFDocument(data: data)
+                guard let reader = PDFDocument(url: library.originalURL(item)),
+                      !reader.isLocked else { throw PDFMarkupError.locked }
+                guard let document = reader.documentRef else { throw PDFMarkupError.invalid }
+                let markup = try MarkupPDF(document: document)
+                readerDocument = reader
                 pdf = markup
-                selectPage(min(max(record.lastPage ?? 1, 1), markup.pageCount))
+                selectPage(min(max(initialPage ?? record.lastPage ?? 1, 1), markup.pageCount))
             } catch {
                 self.error = error.localizedDescription
             }
@@ -308,6 +333,28 @@ struct PDFMarkupView: View {
                     showingSearch = false
                 }
             }
+        }
+        .sheet(isPresented: $showingNote) {
+            NavigationStack {
+                VStack {
+                    TextEditor(text: $noteDraft)
+                    if let noteError { Text(noteError).foregroundStyle(.red) }
+                }
+                    .padding()
+                    .navigationTitle("Notes for page \(pageNumber)")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showingNote = false } }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Save") {
+                                do {
+                                    try library.saveNote(noteDraft, for: item, page: pageNumber)
+                                    showingNote = false
+                                } catch { noteError = error.localizedDescription }
+                            }
+                        }
+                    }
+            }
+            .interactiveDismissDisabled()
         }
         .onChange(of: drawingEnabled) {
             selection = nil
@@ -441,7 +488,17 @@ struct PDFMarkupView: View {
             }
             hasChat = true
             attachment = screenshot
-            selectionAttachment = selection
+            if !includingPage, selection == nil {
+                let url = library.originalURL(item)
+                let imported = try? await Task.detached(priority: .userInitiated) { try ComposerDocument.read(url) }.value
+                if case .document(let excerpt) = imported {
+                    selectionAttachment = .selection(excerpt.text, from: item.projectPath ?? item.name)
+                } else {
+                    selectionAttachment = .selection("PDF document: \(item.name)", from: item.projectPath ?? item.name)
+                }
+            } else {
+                selectionAttachment = selection
+            }
             showChat = true
         } catch {
             self.error = error.localizedDescription

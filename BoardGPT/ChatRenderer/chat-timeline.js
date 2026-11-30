@@ -71,10 +71,28 @@
     return a.start < b.end && b.start < a.end;
   }
 
-  function renderSource(source, marks) {
+  function renderSource(source, marks, canOpenFiles) {
     const rich = window.BoardGPTRichText.renderRichText(source, marks);
     copySources.set(rich.root, { source, rich });
+    if (canOpenFiles) enableFileLinks(rich.root);
     return rich;
+  }
+
+  function enableFileLinks(root) {
+    for (const link of root.querySelectorAll(".chat-link[title]")) {
+      const target = link.title;
+      if (!target || /^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(target)) continue;
+      link.classList.add("chat-file-link");
+      link.tabIndex = 0;
+      link.setAttribute("role", "link");
+      const open = () => {
+        if (window.getSelection()?.isCollapsed !== false) post({ projectFile: target });
+      };
+      link.addEventListener("click", open);
+      link.addEventListener("keydown", event => {
+        if (event.key === "Enter") open();
+      });
+    }
   }
 
   function addMessage(message, archived, snapshot) {
@@ -96,7 +114,7 @@
       : null;
     const marks = links.map(link => link.span);
     if (focus) marks.push(focus);
-    const rich = renderSource(message.source, marks);
+    const rich = renderSource(message.source, marks, snapshot.canOpenFiles);
 
     for (const mark of rich.root.querySelectorAll("mark")) {
       const span = rich.spanOf(mark);
@@ -258,7 +276,7 @@
           JSON.stringify(message) === JSON.stringify(previousMessages[index]))) return false;
     const body = timeline.lastElementChild.querySelector(".chat-rich");
     if (!body) return false;
-    body.replaceWith(renderSource(latest.source).root);
+    body.replaceWith(renderSource(latest.source, [], snapshot.canOpenFiles).root);
     return true;
   }
 
@@ -305,7 +323,7 @@
     if (snapshot.source) {
       const quote = document.createElement("blockquote");
       quote.className = "discussion-source";
-      quote.append(renderSource(snapshot.source.quote).root);
+      quote.append(renderSource(snapshot.source.quote, [], snapshot.canOpenFiles).root);
       quote.append(button("View source", () => post({ viewSource: true })));
       timeline.append(quote);
     }

@@ -53,6 +53,7 @@ struct PDFMarkupTests {
         let item = try library.add(bytes, name: "paper.pdf", projectPath: path)
         let ink = stroke()
         try library.save(ink, for: item, page: 2)
+        try library.saveNote("Check this derivation", for: item, page: 2)
         var linked = item
         linked.hasChat = true
         linked.lastPage = 2
@@ -65,6 +66,9 @@ struct PDFMarkupTests {
         #expect(try reopened.record(item.id)?.hasChat == true)
         #expect(try reopened.drawing(for: item, page: 1).strokes.isEmpty)
         #expect(try reopened.drawing(for: item, page: 2).strokes.count == 1)
+        #expect(try reopened.note(for: item, page: 2) == "Check this derivation")
+        #expect(try reopened.note(for: item, page: 1).isEmpty)
+        #expect(try reopened.cachedPDF(at: path)?.id == item.id)
         #expect(try Data(contentsOf: reopened.originalURL(item)) == bytes)
         #expect(try Data(contentsOf: localURL) == bytes)
 

@@ -12,6 +12,7 @@ struct WorkspaceView: View {
     @State private var connecting = false
     @State private var connectionError: String?
     @State private var sample = SampleNotebook()
+    @State private var showingSample = false
 
     var body: some View {
         Group {
@@ -39,12 +40,13 @@ struct WorkspaceView: View {
                         }
                         .disabled(connecting)
                         Section {
-                            NavigationLink("Open sample conversation") {
-                                ConversationView(sample: sample, chatID: SampleNotebook.rootID)
-                            }
+                            Button("Open sample conversation") { showingSample = true }
                         }
                     }
                     .navigationTitle("BoardGPT")
+                    .navigationDestination(isPresented: $showingSample) {
+                        ConversationView(sample: sample, chatID: SampleNotebook.rootID)
+                    }
                     .toolbar { BoardAppearanceMenu() }
                 }
             }
@@ -101,7 +103,10 @@ struct WorkspaceView: View {
         #else
         let smokeTest = false
         #endif
-        if !smokeTest { try ResOSPairing.remove() }
+        if !smokeTest {
+            if let host { try SavedChatImages(pairing: host.inkOrigin).removeAll() }
+            try ResOSPairing.remove()
+        }
         initialProjects = nil
         connectionError = nil
         host = nil
@@ -129,6 +134,11 @@ struct WorkspaceView: View {
 }
 
 private struct ProjectsView: View {
+    private struct OpenFile {
+        let file: RepositoryFile
+        let page: Int?
+        let line: Int?
+    }
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let host: ResOSBridge
@@ -141,14 +151,16 @@ private struct ProjectsView: View {
     @State private var capabilities: Set<String> = []
     @State private var addingProject = false
     @State private var showingRecentAnswers = false
+    @State private var showingSavedImages = false
     @State private var recentAnswer: BridgeRecentAnswer?
     @State private var answerFocus: ChatTimeline.AnswerFocus?
     @State private var selectedProjectID: String?
     @State private var selectedChatID: String?
     @State private var renamedChat: BridgeChat?
-    @State private var columns: NavigationSplitViewVisibility = .all
-    @State private var columnsBeforeFocus: NavigationSplitViewVisibility = .all
-    @State private var compactColumn: NavigationSplitViewColumn = .sidebar
+    @State private var sidebarVisible = true
+    @State private var filesByProject: [String: Bool] = [:]
+    @State private var activityRefresh = UUID()
+    @State private var openedFile: OpenFile?
 
     init(host: ResOSBridge, initialProjects: [BridgeProject]?, disconnect: @escaping () throws -> Void) {
         self.host = host
@@ -161,60 +173,71 @@ private struct ProjectsView: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
-            projectList
-                .navigationSplitViewColumnWidth(min: 170, ideal: 220)
-        } content: {
-            if let selectedProject {
-                ChatsView(host: host, project: selectedProject, capabilities: capabilities, selection: $selectedChatID,
-                          renamedChat: renamedChat) {
-                    compactColumn = .detail
-                }
-                .id(selectedProject.id)
-                .navigationSplitViewColumnWidth(min: 185, ideal: 245)
-            } else {
-                ContentUnavailableView("Select a project", systemImage: "folder")
+        HStack(spacing: 0) {
+            if horizontalSizeClass == .regular {
+                sidebar
+                    .frame(width: sidebarVisible ? 280 : 0)
+                    .clipped()
+                    .allowsHitTesting(sidebarVisible)
+                    .accessibilityHidden(!sidebarVisible)
+                if sidebarVisible { Divider() }
             }
-        } detail: {
-            NavigationStack {
-                Group {
-                    if let selectedProject, let selectedChatID {
-                        ConversationView(host: host, projectID: selectedProject.id, chatID: selectedChatID,
-                                         answerFocus: recentAnswer?.projectId == selectedProject.id
-                                            && recentAnswer?.conversationId == selectedChatID ? answerFocus : nil,
-                                         onRename: { renamedChat = $0 })
-                            .id([selectedProject.id, selectedChatID])
-                    } else {
-                        ContentUnavailableView("Select a chat", systemImage: "bubble.left")
+            VStack(spacing: 0) {
+                if !sidebarVisible {
+                    HStack { sidebarToggle; Spacer() }
+                        .padding(.horizontal, 8)
+                        .background(.bar)
+                }
+                NavigationStack {
+                    Group {
+                        if let selectedProject, let selectedChatID {
+                            ConversationView(host: host, projectID: selectedProject.id, chatID: selectedChatID,
+                                             answerFocus: recentAnswer?.projectId == selectedProject.id
+                                                && recentAnswer?.conversationId == selectedChatID ? answerFocus : nil,
+                                             onRename: { renamedChat = $0 },
+                                             onActivity: { activityRefresh = UUID() })
+                                .id([selectedProject.id, selectedChatID])
+                        } else {
+                            ContentUnavailableView("Select a chat", systemImage: "bubble.left")
+                        }
                     }
                 }
-                .toolbar {
-                    if selectedChatID != nil {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Recent answers", systemImage: "clock") { showingRecentAnswers = true }
-                        }
-                    }
-                    if horizontalSizeClass == .regular {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button(columns == .detailOnly ? "Show sidebar" : "Hide sidebar",
-                                   systemImage: columns == .detailOnly ? "arrow.right.to.line" : "arrow.left.to.line") {
-                                withAnimation {
-                                    if columns == .detailOnly {
-                                        columns = columnsBeforeFocus
-                                    } else {
-                                        columnsBeforeFocus = columns
-                                        columns = .detailOnly
-                                    }
-                                }
+                .accessibilityHidden(openedFile != nil)
+                .overlay {
+                    if let selectedProject, let openedFile {
+                        Group {
+                            if openedFile.file.fileExtension == "pdf" {
+                                ProjectPDFPreview(host: host, projectID: selectedProject.id, path: openedFile.file.id,
+                                                  name: openedFile.file.name, initialPage: openedFile.page,
+                                                  close: { self.openedFile = nil })
+                            } else {
+                                RepositoryFilePreview(host: host, projectID: selectedProject.id, file: openedFile.file,
+                                                      initialLine: openedFile.line, close: { self.openedFile = nil })
                             }
-                            .accessibilityIdentifier("workspace-sidebar-toggle")
                         }
+                        .id(openedFile.file.id)
+                        .environment(\.showWorkspaceFile, nil)
+                        .background(.background)
                     }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                if horizontalSizeClass != .regular {
+                    sidebar.opacity(sidebarVisible ? 1 : 0)
+                        .allowsHitTesting(sidebarVisible)
+                        .accessibilityHidden(!sidebarVisible)
                 }
             }
         }
-        .navigationSplitViewStyle(.balanced)
+        .environment(\.showWorkspaceFile, { file, page, line in
+            guard selectedProject != nil else { return false }
+            openedFile = OpenFile(file: file, page: page, line: line)
+            if horizontalSizeClass != .regular { sidebarVisible = false }
+            return true
+        })
         .onChange(of: selectedProjectID) {
+            openedFile = nil
             if recentAnswer?.projectId != selectedProjectID {
                 selectedChatID = nil
                 recentAnswer = nil
@@ -228,30 +251,90 @@ private struct ProjectsView: View {
                 }
                 recentAnswer = answer
                 answerFocus = .init(messageID: answer.messageId)
+                openedFile = nil
                 selectedProjectID = answer.projectId
                 selectedChatID = answer.conversationId
-                compactColumn = .detail
+                if horizontalSizeClass != .regular { sidebarVisible = false }
                 showingRecentAnswers = false
             }
         }
+        .sheet(isPresented: $showingSavedImages) {
+            SavedChatImagesView(images: SavedChatImages(pairing: host.inkOrigin))
+        }
     }
 
-    private var projectList: some View {
-        List(projects ?? [], selection: $selectedProjectID) { project in
-            NavigationLink(value: project.id) { Label(project.name, systemImage: "folder") }
-                .accessibilityIdentifier("project-" + project.id)
+    private var sidebarToggle: some View {
+        Button {
+            withAnimation { sidebarVisible.toggle() }
+        } label: {
+            Image(systemName: "sidebar.left")
+                .frame(width: 44, height: 44)
         }
-        .navigationTitle("ResOS projects")
-        .toolbar {
-            Button("Recent answers", systemImage: "clock") { showingRecentAnswers = true }
-                .disabled(projects?.isEmpty != false)
-            BoardAppearanceMenu()
-            if capabilities.contains("addProject") {
-                Button("Add project", systemImage: "plus") { addingProject = true }
-                    .disabled(loading)
+        .accessibilityLabel(sidebarVisible ? "Hide sidebar" : "Show sidebar")
+        .accessibilityIdentifier("workspace-sidebar-toggle")
+    }
+
+    private var sidebar: some View {
+        NavigationStack {
+            Group {
+                if let selectedProject {
+                    ChatsView(host: host, project: selectedProject, capabilities: capabilities, selection: $selectedChatID,
+                              browsingFiles: Binding(
+                                get: { filesByProject[selectedProject.id] ?? false },
+                                set: { filesByProject[selectedProject.id] = $0 }
+                              ), renamedChat: renamedChat, activityRefresh: activityRefresh) {
+                        openedFile = nil
+                        if horizontalSizeClass != .regular { sidebarVisible = false }
+                    }
+                    .id(selectedProject.id)
+                } else {
+                    List(projects ?? []) { project in
+                        Button { selectedProjectID = project.id } label: {
+                            Label(project.name, systemImage: "folder")
+                        }
+                        .accessibilityIdentifier("project-" + project.id)
+                    }
+                }
             }
-            Button("Forget pairing") { forgetPairing() }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if sidebarVisible { sidebarToggle }
+                }
+                ToolbarItem(placement: .principal) {
+                    Menu {
+                        ForEach(projects ?? []) { project in
+                            Button {
+                                selectedProjectID = project.id
+                            } label: {
+                                if project.id == selectedProjectID { Label(project.name, systemImage: "checkmark") }
+                                else { Text(project.name) }
+                            }
+                            .accessibilityIdentifier("project-" + project.id)
+                        }
+                    } label: {
+                        Label(selectedProject?.name ?? "Projects", systemImage: "chevron.down")
+                            .lineLimit(1)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("Workspace actions", systemImage: "ellipsis.circle") {
+                        Button("Recent answers", systemImage: "clock") { showingRecentAnswers = true }
+                            .disabled(projects?.isEmpty != false)
+                        Button("Saved images", systemImage: "photo.on.rectangle") { showingSavedImages = true }
+                        BoardAppearanceMenu()
+                        if capabilities.contains("addProject") {
+                            Button("Add project", systemImage: "plus") { addingProject = true }
+                                .disabled(loading)
+                        }
+                        Button("Forget pairing") { forgetPairing() }
+                    }
+                    .accessibilityLabel("Workspace actions")
+                    .accessibilityIdentifier("workspace-actions")
+                }
+            }
         }
+        .background(.background)
         .sheet(isPresented: $addingProject) {
             if capabilities.contains("folderPicker") {
                 NavigationStack {
@@ -315,7 +398,7 @@ private struct ProjectsView: View {
         projects = updated
         error = nil
         selectedProjectID = project.id
-        compactColumn = .content
+        sidebarVisible = true
     }
 
     private func forgetPairing() {
@@ -482,11 +565,14 @@ private struct AddProjectView: View {
 }
 
 private struct ChatsView: View {
+    @Environment(\.scenePhase) private var scenePhase
     let host: ResOSBridge
     let project: BridgeProject
     let capabilities: Set<String>
     @Binding var selection: String?
+    @Binding var browsingFiles: Bool
     let renamedChat: BridgeChat?
+    let activityRefresh: UUID
     let showChat: () -> Void
 
     @State private var chats: [BridgeChat] = []
@@ -495,7 +581,6 @@ private struct ChatsView: View {
     @State private var loading = false
     @State private var creating = false
     @State private var newChatID = UUID().uuidString.lowercased()
-    @State private var browsingFiles = false
     @State private var browsingPDFs = false
     @State private var error: String?
     @State private var chatQuery = ""
@@ -513,24 +598,36 @@ private struct ChatsView: View {
                 chatList
             }
         }
-        .navigationTitle(project.name)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if capabilities.contains("projectFiles") {
+                Picker("Workspace tab", selection: $browsingFiles) {
+                    Text("Chats").tag(false)
+                    Text("Files").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(8)
+            }
+        }
         .onChange(of: renamedChat) { _, renamed in
             guard let renamed, let index = chats.firstIndex(where: { $0.id == renamed.id }) else { return }
-            chats[index] = BridgeChat(id: renamed.id, title: renamed.title, parentId: chats[index].parentId)
+            let existing = chats[index]
+            chats[index] = BridgeChat(id: renamed.id, title: renamed.title, parentId: existing.parentId,
+                                      lastActivity: existing.lastActivity)
         }
         .toolbar {
-            if capabilities.contains("projectFiles") {
-                Button(browsingFiles ? "Chats" : "Files", systemImage: browsingFiles ? "bubble.left" : "folder") {
-                    browsingFiles.toggle()
-                }
-                .labelStyle(.iconOnly)
-                .accessibilityIdentifier("project-files")
-            }
             Button("PDF Library", systemImage: "doc.richtext") { browsingPDFs = true }
                 .labelStyle(.iconOnly)
             if capabilities.contains("createChat"), !browsingFiles {
                 Button("New chat", systemImage: "square.and.pencil") { Task { await createChat() } }
                     .disabled(loading || creating)
+            }
+        }
+        .task(id: activityRefresh) { await load() }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                await load()
             }
         }
         .fullScreenCover(isPresented: $browsingPDFs, onDismiss: { Task { await load() } }) {
@@ -541,10 +638,10 @@ private struct ChatsView: View {
 
     private var chatList: some View {
         let rows = visibleChats
-        return List(rows, id: \.chat.id, selection: $selection) { row in
+        return List(rows, id: \.chat.id) { row in
             let chat = row.chat
             HStack {
-                NavigationLink(value: chat.id) {
+                Button { selection = chat.id; showChat() } label: {
                     HStack(spacing: 8) {
                         if chat.parentId != nil {
                             Image(systemName: "arrow.turn.down.right")
@@ -557,8 +654,12 @@ private struct ChatsView: View {
                             .lineLimit(1)
                     }
                     .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("chat-" + chat.id)
+                .accessibilityAddTraits(selection == chat.id ? .isSelected : [])
                 .contextMenu {
                     if row.hasChildren {
                         Button(expanded.contains(chat.id) ? "Hide discussions" : "Show discussions") {
@@ -627,7 +728,6 @@ private struct ChatsView: View {
             }
         }
         .onChange(of: selection) { searchFocused = false }
-        .task { await load() }
         .refreshable { await load() }
     }
 
@@ -639,11 +739,12 @@ private struct ChatsView: View {
 
     private var visibleChats: [ChatRow] {
         let term = searchTerm
+        let ordered = BridgeChat.orderedByActivity(chats)
         if !term.isEmpty {
-            return chats.filter { $0.title.localizedStandardContains(term) }
+            return ordered.filter { $0.title.localizedStandardContains(term) }
                 .map { ChatRow(chat: $0, depth: 0, hasChildren: false) }
         }
-        let children = Dictionary(grouping: chats, by: \.parentId)
+        let children = Dictionary(grouping: ordered, by: \.parentId)
         func rows(for parent: String?, depth: Int) -> [ChatRow] {
             (children[parent] ?? []).flatMap { chat in
                 let row = ChatRow(chat: chat, depth: depth, hasChildren: children[chat.id] != nil)
@@ -729,6 +830,9 @@ struct ConversationView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.showWorkspaceFile) private var showWorkspaceFile
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var dictation = ComposerDictation()
     private let host: ResOSBridge?
     private let projectID: String?
     private let chatID: String
@@ -736,6 +840,7 @@ struct ConversationView: View {
     private let answerFocus: ChatTimeline.AnswerFocus?
     private let revealInParent: ((BridgeAnchor) -> Void)?
     private let onRename: ((BridgeChat) -> Void)?
+    private let onActivity: (() -> Void)?
     private var remote: Remote? {
         guard let host, let projectID else { return nil }
         return Remote(host: host, projectID: projectID, chatID: chatID)
@@ -783,6 +888,8 @@ struct ConversationView: View {
     @State private var screenshot: Screenshot?
     @State private var openedScreenshot: Screenshot?
     @State private var requestedImage: String?
+    @State private var canOpenProjectFiles = false
+    @State private var openedProjectFile: ProjectFileLink?
     @State private var linkedPDF: PDFMarkup?
     @State private var openedLinkedPDF: PDFMarkup?
     @State private var inkEnabled = false
@@ -855,6 +962,7 @@ struct ConversationView: View {
         self.chatID = chatID
         self.revealInParent = revealInParent
         onRename = nil
+        onActivity = nil
         answerFocus = nil
         host = nil
         projectID = nil
@@ -865,13 +973,14 @@ struct ConversationView: View {
     init(host: ResOSBridge, projectID: String, chatID: String, focus: BridgeAnchor? = nil,
          revealInParent: ((BridgeAnchor) -> Void)? = nil, initialScreenshot: Screenshot? = nil,
          initialDocument: ComposerDocument? = nil, answerFocus: ChatTimeline.AnswerFocus? = nil,
-         onRename: ((BridgeChat) -> Void)? = nil) {
+         onRename: ((BridgeChat) -> Void)? = nil, onActivity: (() -> Void)? = nil) {
         self.host = host
         self.projectID = projectID
         self.chatID = chatID
         self.revealInParent = revealInParent
         self.answerFocus = answerFocus
         self.onRename = onRename
+        self.onActivity = onActivity
         sample = nil
         _focusSelection = State(initialValue: focus)
         _screenshot = State(initialValue: initialScreenshot)
@@ -890,6 +999,7 @@ struct ConversationView: View {
                         messages: conversation.messages,
                         discussions: conversation.discussions ?? [],
                         canDiscuss: canDiscuss,
+                        canOpenFiles: canOpenProjectFiles,
                         source: conversation.source,
                         focus: focusSelection,
                         focusRequest: focusRequest,
@@ -917,6 +1027,10 @@ struct ConversationView: View {
                     onSource: showSource,
                     onRefresh: load,
                     onImage: { requestedImage = $0 },
+                    onFile: { link in
+                        let file = RepositoryFile(name: link.name, id: link.path, compiledPDF: nil)
+                        if showWorkspaceFile?(file, link.page, link.line) != true { openedProjectFile = link }
+                    },
                     pages: pages
                 )
                 .overlay(alignment: .bottom) {
@@ -992,6 +1106,10 @@ struct ConversationView: View {
             composer
         }
         .task { await load() }
+        .onDisappear { dictation.stop() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { dictation.stop() }
+        }
         .task(id: attempt) {
             if let pending, let remote { await submit(pending, on: remote) }
         }
@@ -1083,6 +1201,18 @@ struct ConversationView: View {
                 }
             }
         }
+        .fullScreenCover(item: $openedProjectFile) { link in
+            if let host, let projectID {
+                if (link.name as NSString).pathExtension.lowercased() == "pdf" {
+                    ProjectPDFPreview(host: host, projectID: projectID, path: link.path, name: link.name,
+                                      initialPage: link.page)
+                } else {
+                    RepositoryFilePreview(host: host, projectID: projectID,
+                                          file: RepositoryFile(name: link.name, id: link.path, compiledPDF: nil),
+                                          initialLine: link.line)
+                }
+            }
+        }
     }
 
     private func exportChatPDF() async {
@@ -1131,7 +1261,7 @@ struct ConversationView: View {
                         ? BridgeDiscussion(id: discussion.id, title: renamed.title, source: discussion.source) : discussion
                 }
                 onRename?(renamed)
-            })
+            }, onActivity: onActivity)
         } else if let sample {
             ConversationView(sample: sample, chatID: id, focus: focus, revealInParent: revealInParent)
         }
@@ -1229,10 +1359,15 @@ struct ConversationView: View {
     private func openScreenshot() async {
         guard let requestedImage, let remote else { return }
         do {
-            let bytes = try await remote.host.image(project: remote.projectID, chat: chatID, message: requestedImage)
+            let images = SavedChatImages(pairing: remote.host.inkOrigin)
+            let cached = images.image(project: remote.projectID, chat: chatID, message: requestedImage)
+            let bytes: Data
+            if let cached { bytes = cached }
+            else { bytes = try await remote.host.image(project: remote.projectID, chat: chatID, message: requestedImage) }
             try Task.checkCancellation()
             openedScreenshot = try Screenshot(preview: Screenshot.thumbnail(in: bytes), jpeg: bytes, context: nil)
             self.requestedImage = nil
+            if cached == nil { try images.save(bytes, project: remote.projectID, chat: chatID, message: requestedImage) }
         } catch {
             if !Task.isCancelled {
                 self.error = error.localizedDescription
@@ -1305,7 +1440,7 @@ struct ConversationView: View {
                     .padding(.vertical, 3)
                     .focused($composerFocused)
                     .lineLimit(1...5)
-                    .disabled(pending != nil || steering)
+                    .disabled(pending != nil || steering || dictation.active)
                     .accessibilityIdentifier("chat-composer")
                 if selectedFile != nil || selectedPhoto != nil {
                     ProgressView("Preparing attachment").font(.caption)
@@ -1314,6 +1449,21 @@ struct ConversationView: View {
                     Text("Shorten the message or remove the file excerpt.").font(.caption).foregroundStyle(.red)
                 }
                 HStack(spacing: 8) {
+                    Button(dictation.active ? "Stop dictation" : "Dictate",
+                           systemImage: dictation.active ? "stop.circle" : "mic") {
+                        if dictation.active {
+                            dictation.stop()
+                        } else {
+                            composerFocused = false
+                            let prefix = draft.isEmpty || draft.last?.isWhitespace == true ? draft : draft + " "
+                            Task {
+                                await dictation.start(onText: { draft = prefix + $0 },
+                                                      onError: { error = $0 })
+                            }
+                        }
+                    }
+                    .labelStyle(.iconOnly)
+                    .disabled(pending != nil || steering)
                     if remote != nil {
                         Menu {
                             if canAttach {
@@ -1532,7 +1682,7 @@ struct ConversationView: View {
     }
 
     private var canSubmitDraft: Bool {
-        conversation != nil && pending == nil && !steering && (remote == nil || loadedCapabilities)
+        conversation != nil && pending == nil && !steering && !dictation.active && (remote == nil || loadedCapabilities)
             && (screenshot == nil || canAttach || remote == nil) && selectedFile == nil && selectedPhoto == nil
             && !preparedSource.isEmpty && preparedSource.utf16.count <= ComposerDocument.promptLimit
     }
@@ -1585,6 +1735,7 @@ struct ConversationView: View {
                     linkedPDF = item
                 }
                 canDiscuss = features.contains("discussions")
+                canOpenProjectFiles = features.contains("projectFiles")
                 canRename = features.contains("renameChat")
                 canAttach = features.contains("images")
                 canSelectModel = features.contains("runModelSettings")
@@ -1782,6 +1933,7 @@ struct ConversationView: View {
         do {
             let accepted = try await remote.send(prompt)
             try Task.checkCancellation()
+            onActivity?()
             guard accepted.requestId == prompt.requestId,
                   (accepted.projectWrite == true) == prompt.projectWrite else { throw BridgeError.invalidResponse }
             pending = nil
@@ -1847,6 +1999,7 @@ struct ConversationView: View {
             }
             try Task.checkCancellation()
             followFailed = false
+            onActivity?()
             if let next = nextActiveRun, next.id != request.id {
                 run = next
                 followRequest = RunFollow(id: next.id)

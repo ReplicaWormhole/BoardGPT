@@ -421,6 +421,8 @@ final class BoardGPTUITests: XCTestCase {
         project.tap()
         let chat = app.buttons["chat-sidebar_chat"]
         XCTAssertTrue(chat.waitForExistence(timeout: 8))
+        let olderChat = app.buttons["chat-older_chat"]
+        if olderChat.exists { XCTAssertLessThan(chat.frame.minY, olderChat.frame.minY) }
         chat.tap()
         let timeline = app.webViews.firstMatch
         XCTAssertTrue(timeline.waitForExistence(timeout: 8))
@@ -431,12 +433,25 @@ final class BoardGPTUITests: XCTestCase {
         composer.typeText("Unsent sidebar draft")
 
         let sidebar = app.buttons["workspace-sidebar-toggle"]
+        XCTAssertEqual(app.buttons.matching(identifier: "workspace-sidebar-toggle").count, 1)
         XCTAssertTrue(sidebar.exists)
         XCTAssertEqual(sidebar.label, "Hide sidebar")
         sidebar.tap()
         XCTAssertEqual(sidebar.label, "Show sidebar")
         XCTAssertGreaterThan(timeline.frame.width, initialWidth + 100)
         XCTAssertEqual(composer.value as? String, "Unsent sidebar draft")
+        let file = app.webViews.links["Open notes"]
+        if file.exists {
+            file.tap()
+            XCTAssertTrue(app.navigationBars["notes.tex"].waitForExistence(timeout: 8))
+            XCTAssertEqual(sidebar.label, "Show sidebar")
+            sidebar.tap()
+            XCTAssertEqual(sidebar.label, "Hide sidebar")
+            sidebar.tap()
+            app.buttons["Done"].tap()
+            XCTAssertTrue(timeline.waitForExistence(timeout: 8))
+            XCTAssertEqual(sidebar.label, "Show sidebar")
+        }
         sidebar.tap()
         XCTAssertTrue(chat.isHittable)
         XCTAssertEqual(composer.value as? String, "Unsent sidebar draft")
@@ -475,7 +490,8 @@ final class BoardGPTUITests: XCTestCase {
         discussion.tap()
         XCTAssertTrue(app.navigationBars["Notation discussion"].waitForExistence(timeout: 8))
 
-        app.navigationBars["Notation discussion"].buttons["Recent answers"].tap()
+        app.buttons["workspace-actions"].tap()
+        app.buttons["Recent answers"].tap()
         let latest = app.buttons["recent-answer-recent_fixture_reply"]
         XCTAssertTrue(latest.waitForExistence(timeout: 8))
         latest.tap()
@@ -668,7 +684,7 @@ final class BoardGPTUITests: XCTestCase {
         let app = XCUIApplication()
         for _ in 0..<2 {
             app.launch()
-            XCTAssertTrue(app.navigationBars["ResOS projects"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["workspace-sidebar-toggle"].waitForExistence(timeout: 10))
             let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "project-")).firstMatch
             XCTAssertTrue(project.waitForExistence(timeout: 15))
             app.terminate()
@@ -684,6 +700,7 @@ final class BoardGPTUITests: XCTestCase {
         app.launchArguments.append("--boardgpt-live-smoke")
         app.launch()
 
+        app.buttons["workspace-actions"].tap()
         let addProject = app.buttons["Add project"]
         XCTAssertTrue(addProject.waitForExistence(timeout: 15))
         addProject.tap()
@@ -729,6 +746,7 @@ final class BoardGPTUITests: XCTestCase {
         app.launchArguments.append("--boardgpt-live-smoke")
         app.launch()
 
+        app.buttons["workspace-actions"].tap()
         let addProject = app.buttons["Add project"]
         XCTAssertTrue(addProject.waitForExistence(timeout: 15))
         addProject.tap()
@@ -771,7 +789,7 @@ final class BoardGPTUITests: XCTestCase {
         let project = app.buttons["project-reader_fixture"]
         XCTAssertTrue(project.waitForExistence(timeout: 15))
         project.tap()
-        let files = app.buttons["project-files"].firstMatch
+        let files = app.buttons["Files"].firstMatch
         XCTAssertTrue(files.waitForExistence(timeout: 8), app.debugDescription)
         files.tap()
 
@@ -830,7 +848,7 @@ final class BoardGPTUITests: XCTestCase {
         let project = app.buttons["project-file_actions_fixture"]
         XCTAssertTrue(project.waitForExistence(timeout: 15))
         project.tap()
-        app.buttons["project-files"].firstMatch.tap()
+        app.buttons["Files"].firstMatch.tap()
 
         let markdown = app.buttons["notes.md"]
         XCTAssertTrue(markdown.waitForExistence(timeout: 8))

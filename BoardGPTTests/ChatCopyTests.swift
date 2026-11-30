@@ -51,10 +51,25 @@ struct ChatCopyTests {
             const last = reply.querySelector("p").lastChild.firstChild;
             across.setEnd(last, last.length);
             const symbol = question.querySelector("math mi").firstChild;
-            return [
+            const copied = [
                 copyContents(quote), copyContents(question), copyContents(reply), copyContents(archive),
                 copy(partial), copyContents(symbol), copy(across)
             ];
+            await window.renderTimeline({
+                ...snapshot,
+                source: null,
+                archivedMessage: null,
+                canOpenFiles: true,
+                messages: [{ id: "table", revisionId: "table", role: "assistant",
+                    source: "[Open](notes/paper.pdf#page=2)\n\n| Round | Pair | Unpaired basis vector | Entry estimated |\n| --- | --- | --- | --- |\n| 1 | \\(\\{0,1\\}\\) | \\(|2\\rangle\\) | \\(\\rho_{01}\\) |\n| 2 | \\(\\{0,2\\}\\) | \\(|1\\rangle\\) | \\(\\rho_{02}\\) |" }]
+            }, 760);
+            const table = document.querySelector("table");
+            if (table?.tHead?.rows[0]?.cells.length === 4 && table.tBodies[0]?.rows.length === 2
+                && table.tBodies[0]?.rows[0]?.cells[2]?.querySelector("math")
+                && document.querySelector(".chat-file-link")?.title === "notes/paper.pdf#page=2") {
+                copied.push(copyContents(table.tBodies[0].rows[0].cells[2]));
+            }
+            return copied;
             """#
         let result: Any = try await withCheckedThrowingContinuation { completion in
             webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) {
@@ -64,7 +79,7 @@ struct ChatCopyTests {
         let copied = try #require(result as? [Any])
         #expect(copied.compactMap { $0 as? String } == [
             #"Quoted \(q^2\)"#, #"See \(x^2\) here."#, #"Then \[y^3\]."#, #"Earlier \(z^2\)"#,
-            "ee", #"\(x^2\)"#, #"See \(x^2\) here."# + "\n\n" + #"Then \[y^3\]."#
+            "ee", #"\(x^2\)"#, #"See \(x^2\) here."# + "\n\n" + #"Then \[y^3\]."#, #"\(|2\rangle\)"#
         ])
     }
 

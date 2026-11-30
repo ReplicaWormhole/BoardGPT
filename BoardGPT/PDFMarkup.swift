@@ -60,13 +60,13 @@ struct PDFMarkupLibrary {
 
     func add(_ data: Data, name: String, projectPath: String? = nil) throws -> PDFMarkup {
         guard data.count <= Self.maxBytes else { throw PDFMarkupError.tooLarge }
-        _ = try MarkupPDF(data: data)
         let revision = projectPath.map { _ in Self.digest(data) }
         if let projectPath, let existing = try records().first(where: {
             $0.projectPath == projectPath && $0.revision == revision
         }) {
             return existing
         }
+        _ = try MarkupPDF(data: data)
         let item = PDFMarkup(id: UUID(), name: name, projectPath: projectPath, revision: revision)
         let folder = directory(item.id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -82,6 +82,29 @@ struct PDFMarkupLibrary {
 
     func originalURL(_ item: PDFMarkup) -> URL {
         directory(item.id).appendingPathComponent("original.pdf")
+    }
+
+    func cachedPDF(at path: String) throws -> PDFMarkup? {
+        try records().compactMap { item -> (PDFMarkup, Date)? in
+            guard item.projectPath == path, item.revision != nil,
+                  let date = try? originalURL(item).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else {
+                return nil
+            }
+            return (item, date)
+        }.max { $0.1 < $1.1 }?.0
+    }
+
+    func note(for item: PDFMarkup, page: Int) throws -> String {
+        do {
+            return try String(contentsOf: directory(item.id).appendingPathComponent("page-\(page).txt"), encoding: .utf8)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return ""
+        }
+    }
+
+    func saveNote(_ text: String, for item: PDFMarkup, page: Int) throws {
+        try Data(text.utf8).write(to: directory(item.id).appendingPathComponent("page-\(page).txt"),
+                                 options: Self.writeOptions)
     }
 
     func save(_ item: PDFMarkup) throws {
@@ -135,6 +158,10 @@ struct MarkupPDF {
     init(data: Data) throws {
         guard let provider = CGDataProvider(data: data as CFData),
               let document = CGPDFDocument(provider) else { throw PDFMarkupError.invalid }
+        try self.init(document: document)
+    }
+
+    init(document: CGPDFDocument) throws {
         guard document.isUnlocked else { throw PDFMarkupError.locked }
         guard document.numberOfPages > 0 else { throw PDFMarkupError.invalid }
         self.document = document

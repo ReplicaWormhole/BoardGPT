@@ -17,6 +17,10 @@ BoardGPT is an iPad chat app for working through AI answers by hand. A conversat
 
 Chat prose uses Latin Modern Roman for a LaTeX-style reading experience. Chats with saved ink from earlier versions keep their original type metrics so strokes stay aligned. Each chat keeps its type layout when reopened.
 
+Render Markdown pipe tables as rows and columns, including inline LaTeX in cells. Keep wide tables scrollable within the message and preserve their source for Copy and discussion selections.
+
+The composer supports on-device dictation where iPadOS provides a supported speech recognizer. Dictated words are inserted into the editable draft and require an explicit Send.
+
 **Navigate and export a chat.** The top-right **Page overview** opens a scrollable sidebar of numbered thumbnails and highlights the page at the top of the canvas. Tap a thumbnail to jump to that page. Use a consistent page height in canvas coordinates so page numbers stay the same while zooming. **Export PDF** shares the entire canvas as a paginated PDF through the system share sheet, including visible Pencil ink and added paper. Export keeps the chat open at its current reading position.
 
 **Rename a chat.** Choose **Rename chat** from the conversation toolbar. Use a nonblank title up to 120 UTF-16 code units. When the paired bridge supports renaming, ResOS stores the title for the chat and uses it in chat lists and discussion links. Sending the first message preserves a user-assigned title. The sample conversation supports renaming within its current session.
@@ -29,6 +33,8 @@ Chat prose uses Latin Modern Roman for a LaTeX-style reading experience. Chats w
 
 **Reading first.** Open PDFs in a continuous reader with page thumbnails, last-page restore, and search and selection when the document has a text layer. Switch to **Draw** for page-based Pencil markup and undo. Open Markdown, LaTeX, code, and plain text as selectable source with find. Use **Ask about selection** to open a chat with an excerpt labeled by project-relative path and line or PDF page. Review and optionally remove the excerpt before sending. Page snapshots remain available for scans, equations, figures, and ink.
 
+Open project-relative Markdown file links from inside the chat. A PDF link may specify `#page=N`; a text link may specify `#LN`. Closing the reader returns to the chat and its draft. In the PDF reader, **Discuss document** opens the linked chat, and **Ask about this page** and **Ask about selection** supply page or excerpt context. Save editable notes and Pencil strokes on the page and restore the reading position on return.
+
 **File actions.** Markdown has **Source** and **Preview** modes. A LaTeX file offers **Open compiled PDF** when its folder contains a PDF with the same base name. Common image formats open in a pinch-to-zoom reader. When ResOS supports downloads, **Share** and **Open In** pass a copy to the system using the original filename.
 
 **Editing and saving.** Authorized users can select **Edit** and **Save** for text files. ResOS checks the loaded revision before replacing the source. A conflict keeps the draft open and offers the current Linux version for review and manual merging before another save. **Save annotated PDF to project** creates a separate flattened PDF at a project-relative path and preserves the editable library copy. ResOS requires a project write grant and an unused destination.
@@ -36,6 +42,8 @@ Chat prose uses Latin Modern Roman for a LaTeX-style reading experience. Chats w
 ### PDF markup
 
 Open a PDF from the paired ResOS project's file browser or import one through the project's **PDF Library**. BoardGPT saves a local copy with editable ink files for each page. Use a finger to pan or pinch to zoom while drawing with Apple Pencil. **Export annotated PDF** saves a separate copy with the drawing rendered onto each page. When a project PDF changes on Linux, opening the new bytes creates a fresh copy. Previously marked-up revisions remain in the library.
+
+An unchanged project PDF can reopen from its local copy after ResOS validates the stored revision. Load the selected or last-read page before thumbnails. Measure time to a readable page on a physical iPad.
 
 **Ask about this page** opens the PDF's linked project chat and attaches a snapshot of the displayed page with its ink. Review the attachment in the composer before pressing **Send**. Later questions can attach any page of that PDF to the same chat. The chat's **Open linked PDF** action returns to the editable copy on the iPad. ResOS stores the conversation and sent snapshots. BoardGPT keeps the PDF library, editable ink, and file-to-chat link on the importing iPad.
 
@@ -53,9 +61,11 @@ For a PDF moved through BoardGPT, update its project path in the library when th
 
 ## Main chats and discussion layers
 
-Use **Hide sidebar** on iPad to give the current chat the full workspace. **Show sidebar** restores the previous columns while the conversation and its draft stay open.
+The workspace has one sidebar with a project picker and **Chats** and **Files** tabs. A single button in the sidebar header hides it. The button remains available at the workspace's leading edge when hidden. Keep visibility unchanged while navigating into discussions or returning to their source. Reopening restores the project and tab in use.
 
 The project chat sidebar shows one line per title. **Search chat titles** also finds discussions inside collapsed chats. Open **Recent answers** from the toolbar to see the newest completed replies across paired projects and jump to a reply in its conversation. This requires a ResOS bridge that supports recent answers.
+
+Order chats by latest recorded activity. A discussion's activity also counts toward its ancestors. Use the host's order when activity dates are absent.
 
 A project opens to its main chats. Tap a main chat to read it. Use its discussion button or long-press the row to reveal immediate children. Open deeper layers from a child row. A discussion remains a separate conversation with its own draft state, runs, and canvas. Inside a chat, selection creates or reopens a linked discussion, and **View source** jumps back to the anchored passage.
 
@@ -79,6 +89,8 @@ Pick a home when creating a project. Its chats, side discussions, ink, and attac
 The iPad keeps a durable cache and a queue of unsynced changes for either home. A newly installed client gets cloud projects after sign-in. It gets local projects after pairing with and reaching the Linux host. Local projects are backed up through ResOS. A local project can still send explicitly chosen context to a model service when you ask the AI a question. Project storage and model processing are separate settings.
 
 **Storage in the iPad prototype.** ResOS owns the chat, discussion tree, runs, and sent screenshots. BoardGPT autosaves editable PencilKit strokes in iPad app storage, keyed by paired host, project, and conversation. The sync phase will add versioned ink references and store the referenced assets alongside the notebook. The existing project folders remain on Linux under the user's control. Backups include the notebook records and referenced assets. [ResOS notebook storage](https://github.com/ReplicaWormhole/ResOS/blob/main/docs/decisions/0002-notebook-storage.md)
+
+Keep a device-local copy of chat images the user has opened, scoped to the pairing and message. Reopen saved images while the paired host is offline. Forgetting the pairing removes its cached copies.
 
 **Cloud phase.** Implement the same logical notebook interface over an account-scoped service with a database for message history and an object store for ink and images. A managed relational database and private object storage are the proposed defaults. Sign-in grants access to the user's projects. A paired Linux runner gets only the project and job access needed to execute its assigned runs. The proposed cross-home operation is **Copy to cloud**, which previews the project's scope and creates a separate project containing its branch tree, revisions, and referenced media. Repository files and Linux bindings require their own setup. Decide on a move operation after copy and recovery are proven.
 

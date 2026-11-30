@@ -11,6 +11,38 @@ import Testing
 @testable import BoardGPT
 
 struct BoardGPTTests {
+    @Test func nestedActivityMovesTheRootChatAboveOlderChats() {
+        let chats = [
+            BridgeChat(id: "older", title: "Older", parentId: nil, lastActivity: 100),
+            BridgeChat(id: "root", title: "Root", parentId: nil),
+            BridgeChat(id: "child", title: "Child", parentId: "root"),
+            BridgeChat(id: "leaf", title: "Leaf", parentId: "child", lastActivity: 200)
+        ]
+        #expect(BridgeChat.orderedByActivity(chats).filter { $0.parentId == nil }.map(\.id) == ["root", "older"])
+    }
+
+    @Test func fileLinksAreLimitedToVisibleProjectRelativePaths() {
+        let pdf = ProjectFileLink("./notes/a%20b.pdf#page=2")
+        #expect(pdf?.path == "notes/a b.pdf")
+        #expect(pdf?.page == 2)
+        #expect(ProjectFileLink("src/file.swift#L12-L15")?.line == 12)
+        for invalid in ["/etc/passwd", "../file", "notes/%2e%2e/file", "https://example.com/file", "notes/.hidden", "notes/%00"] {
+            #expect(ProjectFileLink(invalid) == nil)
+        }
+    }
+
+    @Test func savedImagesSurviveReopeningAndStayScopedToThePairing() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = SavedChatImages(pairing: "one", base: base)
+        let bytes = Data("sample image bytes".utf8)
+        try store.save(bytes, project: "p", chat: "c", message: "m")
+        #expect(SavedChatImages(pairing: "one", base: base).image(project: "p", chat: "c", message: "m") == bytes)
+        #expect(SavedChatImages(pairing: "two", base: base).image(project: "p", chat: "c", message: "m") == nil)
+        try store.removeAll()
+        #expect(store.image(project: "p", chat: "c", message: "m") == nil)
+    }
+
     @Test func liveControlsDecodeQueuedMessagesAndPendingPermissions() throws {
         let fixture = try #require(Bundle(for: FixtureOwner.self).url(forResource: "BridgeLiveFixture", withExtension: "json"))
         let json = try Data(contentsOf: fixture)

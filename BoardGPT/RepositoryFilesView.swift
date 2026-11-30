@@ -1,8 +1,13 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension EnvironmentValues {
+    @Entry var showWorkspaceFile: ((RepositoryFile, Int?, Int?) -> Bool)? = nil
+}
+
 struct RepositoryFilesView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.showWorkspaceFile) private var showWorkspaceFile
     let host: ResOSBridge
     let projectID: String?
     var canCreateSharedFolder = false
@@ -32,14 +37,16 @@ struct RepositoryFilesView: View {
                     if entry.kind == .directory {
                         folders.append(entry.name)
                     } else {
+                        guard projectID != nil else { return }
                         let sourceName = entry.name as NSString
                         let compiled = sourceName.pathExtension.lowercased() == "tex" ? entries?.first {
                             let candidate = $0.name as NSString
                             return $0.kind == .file && candidate.pathExtension.lowercased() == "pdf"
                                 && candidate.deletingPathExtension == sourceName.deletingPathExtension
                         } : nil
-                        preview = RepositoryFile(name: entry.name, id: (folders + [entry.name]).joined(separator: "/"),
-                                                 compiledPDF: compiled.map { (folders + [$0.name]).joined(separator: "/") })
+                        let file = RepositoryFile(name: entry.name, id: (folders + [entry.name]).joined(separator: "/"),
+                                                  compiledPDF: compiled.map { (folders + [$0.name]).joined(separator: "/") })
+                        if showWorkspaceFile?(file, nil, nil) != true { preview = file }
                     }
                 } label: {
                     Label(entry.name, systemImage: entry.kind == .directory ? "folder" : "doc.text")
@@ -199,7 +206,7 @@ private struct CreateWorkspaceEntryView: View {
     }
 }
 
-private struct RepositoryFile: Identifiable {
+struct RepositoryFile: Identifiable {
     let name: String
     let id: String
     let compiledPDF: String?
@@ -209,11 +216,40 @@ private struct RepositoryFile: Identifiable {
     var isImage: Bool { UTType(filenameExtension: fileExtension)?.conforms(to: .image) == true }
 }
 
-private struct RepositoryFilePreview: View {
+struct ProjectFileLink: Identifiable {
+    let id: String
+    let path: String
+    let page: Int?
+    let line: Int?
+
+    var name: String { (path as NSString).lastPathComponent }
+
+    init?(_ target: String) {
+        guard target.utf8.count <= 4096, let url = URLComponents(string: target),
+              url.scheme == nil, url.host == nil, url.query == nil,
+              !url.path.hasPrefix("/"), !url.path.contains("\\"),
+              url.path.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        let path = url.path.hasPrefix("./") ? String(url.path.dropFirst(2)) : url.path
+        guard !path.split(separator: "/", omittingEmptySubsequences: false).contains(where: {
+            $0.isEmpty || $0.hasPrefix(".")
+        }) else { return nil }
+        id = target
+        self.path = path
+        let fragment = url.fragment ?? ""
+        page = fragment.hasPrefix("page=") ? Int(fragment.dropFirst(5)).flatMap { $0 > 0 ? $0 : nil } : nil
+        line = fragment.hasPrefix("L") ? Int(fragment.dropFirst().split(separator: "-").first ?? "").flatMap {
+            $0 > 0 ? $0 : nil
+        } : nil
+    }
+}
+
+struct RepositoryFilePreview: View {
     @Environment(\.dismiss) private var dismiss
     let host: ResOSBridge
     let projectID: String
     let file: RepositoryFile
+    var initialLine: Int?
+    var close: (() -> Void)?
 
     @State private var text: String?
     @State private var revision: String?
@@ -321,7 +357,10 @@ private struct RepositoryFilePreview: View {
                         }
                         .disabled(saving)
                     } else {
-                        Button("Done") { dismiss() }.disabled(openingChat || downloading)
+                        Button("Done") {
+                            if let close { close() } else { dismiss() }
+                        }
+                        .disabled(openingChat || downloading)
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -453,6 +492,15 @@ private struct RepositoryFilePreview: View {
                 try Task.checkCancellation()
                 text = contents.text
                 revision = contents.revision
+                if let initialLine {
+                    let source = contents.text as NSString
+                    var offset = 0
+                    for _ in 1..<initialLine {
+                        guard offset < source.length else { break }
+                        offset = NSMaxRange(source.lineRange(for: NSRange(location: offset, length: 0)))
+                    }
+                    if offset < source.length { match = source.lineRange(for: NSRange(location: offset, length: 0)) }
+                }
             }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }

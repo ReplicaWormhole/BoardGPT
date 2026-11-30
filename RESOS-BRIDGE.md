@@ -31,6 +31,8 @@ A conversation snapshot contains `id`, `title`, `messages` in reading order, and
 
 ### Creating projects and chats
 
+Conversation list entries may include `lastActivity` as Unix seconds, based on saved run submission, start, or finish timestamps. A missing value means the host has no recorded activity date for that chat.
+
 - With `renameChat`, `POST /v1/projects/{projectId}/conversations/{conversationId}/rename` accepts `{"title":"Working notes"}` and returns `{id,title}`. The pairing must have access to the project and the conversation must belong to it. ResOS trims surrounding whitespace and rejects a blank title, line breaks, control characters, and titles over 120 UTF-16 code units. The persisted title survives the first message and is reflected in chat lists and discussion links.
 
 - With `addProject`, `POST /v1/projects` accepts `{"path":"research/notes"}` and returns the registered `{id,name}` with status 200. ResOS explicitly enables this capability for its owner pairing and a configured Linux directory. Absolute paths and paths relative to that directory are accepted only if the resolved folder is a Git checkout inside the configured directory. Registration reuses the project ID for the same checkout, keeps the files in place, and returns no filesystem path.
@@ -42,6 +44,7 @@ A conversation snapshot contains `id`, `title`, `messages` in reading order, and
 With `projectFiles`, `GET /v1/projects/{projectId}/workspace?path=notes` returns an array of `{name,kind}` entries. Omit `path` to list the project root. `GET /v1/projects/{projectId}/workspace-file?path=notes/example.tex` returns `{text}` for a UTF-8 file up to 4 MiB. Both routes use the existing project scope and ResOS workspace containment checks. Paths are project-relative. The bridge excludes hidden files and folders, symlinks, and unsupported previews.
 
 - With `projectPDFs`, `GET /v1/projects/{projectId}/workspace-pdf?path=notes/paper.pdf` returns the PDF bytes as `application/pdf` with `Cache-Control: no-store`. It uses the same read scope and containment rules, accepts regular `.pdf` files up to 32 MiB, and returns 404 for inaccessible or unsupported files. The route needs no workspace write permission.
+- A compatible PDF response includes a strong `ETag` containing the quoted SHA-256 digest. When the authenticated request's `If-None-Match` names the same revision, return 304 after the usual access and path checks. Older hosts send the full PDF.
 - With `folderPicker`, `GET /v1/folders?path=research` lists folders inside the ResOS share. `POST /v1/folders/project` accepts `{"path":"research/notes"}` and links that folder as a project, including ordinary folders. Selecting an already-linked folder returns the existing project ID.
 - With `sharedFolderCreate`, `POST /v1/folders` accepts `{"path":"research","name":"notes","kind":"directory"}`. With `workspaceCreate` in a project's capabilities, `POST /v1/projects/{projectId}/workspace` accepts the same input using a project-relative parent and allows `kind` to be `file` (empty) or `directory`. A name collision returns 409 and preserves the original entry.
 
