@@ -2,14 +2,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension EnvironmentValues {
-    @Entry var workspaceFileMoved: ((String) -> Void)? = nil
     @Entry var showWorkspaceFile: ((RepositoryFile, Int?, Int?) -> Bool)? = nil
 }
 
 struct RepositoryFilesView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.showWorkspaceFile) private var showWorkspaceFile
-    @Environment(\.workspaceFileMoved) private var workspaceFileMoved
     let host: ResOSBridge
     let projectID: String?
     var canCreateSharedFolder = false
@@ -134,7 +132,6 @@ struct RepositoryFilesView: View {
         .sheet(item: $fileMove) { source in
             if let projectID {
                 FileMoveSheet(host: host, projectID: projectID, source: source) { result in
-                    workspaceFileMoved?(source.path)
                     if let revision = result.revision {
                         do {
                             let library = PDFMarkupLibrary(namespace: host.inkOrigin, projectID: projectID)

@@ -275,9 +275,6 @@ private struct ProjectsView: View {
             if horizontalSizeClass != .regular { sidebarVisible = false }
             return true
         })
-        .environment(\.workspaceFileMoved, { path in
-            if openedFile?.file.id == path { openedFile = nil }
-        })
         .onChange(of: selectedProjectID) {
             deletedChats = []
             openedFile = nil
