@@ -33,6 +33,8 @@ struct ChatTimeline: UIViewRepresentable {
     let addPaperRequest: UUID?
     let onInkUndoAvailability: (Bool) -> Void
     let onInkError: (String) -> Void
+    let onInkSaved: () -> Void
+    let onAskAboutInk: ((CGRect) -> Void)?
     let onPencilTap: () -> Void
     let onDiscussion: (String) -> Void
     let onSelection: (BridgeSelection?) -> Void
@@ -75,6 +77,8 @@ struct ChatTimeline: UIViewRepresentable {
     func updateUIView(_ page: ChatPage, context: Context) {
         page.onUndoAvailability = onInkUndoAvailability
         page.onInkError = onInkError
+        page.onInkSaved = onInkSaved
+        page.onAskAboutInk = onAskAboutInk
         page.configurePaper(paper)
         page.configureDrawing(enabled: inkEnabled, style: inkStyle, fingerInk: fingerInk, undoRequest: undoInkRequest,
                               onPencilTap: onPencilTap)
@@ -192,6 +196,10 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
     let webView: WKWebView
     var onUndoAvailability: ((Bool) -> Void)?
     var onInkError: ((String) -> Void)?
+    var onInkSaved: (() -> Void)?
+    var onAskAboutInk: ((CGRect) -> Void)? {
+        didSet { canvas.onAskAboutInk = onAskAboutInk }
+    }
 
     private let canvas = PencilInkCanvas()
     private let paperView = ChatPaperView()
@@ -309,8 +317,12 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
     }
 
     func showPaper(revealFrom: CGFloat? = nil) {
-        webView.callAsyncJavaScript("window.setBoardPaperHeight(height, revealFrom)",
-                                    arguments: ["height": paperHeight, "revealFrom": revealFrom.map { $0 as Any } ?? NSNull()],
+        let ink = drawing.bounds
+        let width = ink.isNull || ink.maxX <= Self.paperWidth ? 0 : ink.maxX + 16
+        let bottom = ink.isNull ? 0 : max(0, ink.maxY)
+        webView.callAsyncJavaScript("window.setBoardPaperHeight(height, revealFrom, right, bottom)",
+                                    arguments: ["height": paperHeight, "revealFrom": revealFrom.map { $0 as Any } ?? NSNull(),
+                                                "right": width, "bottom": bottom],
                                     in: nil, in: .page, completionHandler: nil)
     }
 
@@ -322,7 +334,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
             pinchStart = (zoom, CGPoint(x: (offset.x + location.x) / zoom, y: (offset.y + location.y) / zoom))
         case .changed, .ended:
             guard let start = pinchStart else { return }
-            let scale = min(3, max(1, start.scale * gesture.scale))
+            let scale = min(3, max(0.45, start.scale * gesture.scale))
             let offset = CGPoint(x: start.anchor.x * scale - location.x, y: start.anchor.y * scale - location.y)
             pendingZoom = (scale, offset)
             applyPendingZoom()
@@ -475,6 +487,24 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
     }
 
     func exportPDF(title: String) async throws -> URL {
+        let data = try await renderPDF(title: title)
+        let separators = CharacterSet(charactersIn: "/:").union(.controlCharacters)
+        let name = title.components(separatedBy: separators).joined(separator: "-")
+        let safeName = String(decoding: name.utf8.prefix(200), as: UTF8.self)
+        return try ProjectFileTransfer.stage(data, name: "\(safeName.isEmpty ? "Chat" : safeName).pdf")
+    }
+
+    func inkReference(for selection: CGRect) -> (page: Int, region: CGRect?)? {
+        guard let layout = pageLayout, layout.count > 0 else { return nil }
+        let index = min(layout.count - 1, max(0, Int(selection.midY * zoom / layout.pageHeight)))
+        guard let page = layout.rect(for: index) else { return nil }
+        let fullHeight = layout.pageHeight / zoom
+        let origin = page.minY / zoom
+        let region = selection.offsetBy(dx: 0, dy: -origin).insetBy(dx: -24, dy: -24)
+        return (index + 1, region.minY >= 0 && region.maxY <= fullHeight ? region : nil)
+    }
+
+    func renderPDF(title: String) async throws -> Data {
         guard pagesReady, drawingLoaded, let layout = pageLayout else { throw ChatPDFError.unavailable }
         let ink = drawing
         var artwork: [CGPDFPage] = []
@@ -487,7 +517,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         let format = UIGraphicsPDFRendererFormat()
         format.documentInfo = [kCGPDFContextTitle as String: title]
         let size = CGSize(width: layout.size.width / layout.zoom, height: layout.pageHeight / layout.zoom)
-        let data = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size), format: format).pdfData { renderer in
+        return UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size), format: format).pdfData { renderer in
             for (index, page) in artwork.enumerated() {
                 guard let rect = layout.rect(for: index) else { continue }
                 autoreleasepool {
@@ -500,10 +530,6 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
                 }
             }
         }
-        let separators = CharacterSet(charactersIn: "/:").union(.controlCharacters)
-        let name = title.components(separatedBy: separators).joined(separator: "-")
-        let safeName = String(decoding: name.utf8.prefix(200), as: UTF8.self)
-        return try ProjectFileTransfer.stage(data, name: "\(safeName.isEmpty ? "Chat" : safeName).pdf")
     }
 
     private func capturePage(_ rect: CGRect) async throws -> CGPDFPage {
@@ -543,10 +569,13 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard !applyingDrawing, drawingLoaded, let transform = drawingTransform else { return }
         let updated = canvasView.drawing.transformed(using: transform.inverted())
+        let oldBounds = drawing.bounds
         drawing = updated
         updateCanvasAccessibility()
         do {
             try inkStore.save(updated)
+            if oldBounds != updated.bounds { showPaper() }
+            onInkSaved?()
         } catch {
             onInkError?("BoardGPT couldn’t save the chat drawing.")
         }

@@ -176,6 +176,9 @@ struct PDFMarkupView: View {
     @State private var attachment: Screenshot?
     @State private var hasChat = false
     @State private var showChat = false
+    @State private var openedChatID: String?
+    @State private var canLinkChatFile = false
+    @State private var choosingChat = false
     @State private var export: AnnotatedPDFExport?
     @State private var exporting = false
     @State private var canSaveProjectPDF = false
@@ -260,6 +263,9 @@ struct PDFMarkupView: View {
                         }
                         .disabled(page == nil || openingChat || failedSave)
                     }
+                    if canLinkChatFile, item.projectPath != nil {
+                        Button("Add to existing chat", systemImage: "link") { choosingChat = true }
+                    }
                     Button("Page notes", systemImage: "note.text") {
                         do {
                             noteDraft = try library.note(for: item, page: pageNumber)
@@ -318,7 +324,13 @@ struct PDFMarkupView: View {
         }
         .sheet(isPresented: $showingPages) {
             if let readerDocument {
-                PDFPagePicker(document: readerDocument) { number in
+                PDFPagePicker(document: readerDocument, arrange: { reordered in
+                    PDFPageArrangement(pageCount: readerDocument.pageCount, reorder: reordered, name: item.name,
+                                       export: { try annotatedPDF(pages: $0) },
+                                       saveToProject: canSaveProjectPDF ? { pages, path in
+                        try await host.savePDF(project: projectID, path: path, data: annotatedPDF(pages: pages))
+                    } : nil)
+                }) { number in
                     selectPage(number)
                     showingPages = false
                 }
@@ -365,10 +377,26 @@ struct PDFMarkupView: View {
                 lastDrawingTool = previous
             }
         }
+        .sheet(isPresented: $choosingChat, onDismiss: {
+            if openedChatID != nil { showChat = true }
+        }) {
+            if let path = item.projectPath {
+                FileChatPicker(host: host, projectID: projectID, file: BridgeChatFile(path: path, page: pageNumber)) { chat in
+                    openedChatID = chat.id
+                    attachment = selection == nil ? try? page?.screenshot(with: drawing, context: "Page \(pageNumber) of \(item.name)") : nil
+                    selectionAttachment = selection ?? .selection("Project PDF, page \(pageNumber)", from: path)
+                    choosingChat = false
+                }
+            }
+        }
+        .onChange(of: showChat) { _, shown in
+            if !shown { openedChatID = nil }
+        }
         .navigationDestination(isPresented: $showChat) {
-            ConversationView(host: host, projectID: projectID, chatID: item.chatID,
+            ConversationView(host: host, projectID: projectID, chatID: openedChatID ?? item.chatID,
                              initialScreenshot: attachment, initialDocument: selectionAttachment)
         }
+        .task { canLinkChatFile = (try? await host.features().contains("chatFiles")) == true }
         .task {
             canSaveProjectPDF = (try? await host.projectFeatures(projectID).contains("workspaceSavePDF")) == true
         }
@@ -449,9 +477,9 @@ struct PDFMarkupView: View {
         return parent.isEmpty ? name : parent + "/" + name
     }
 
-    private func annotatedPDF() throws -> Data {
+    private func annotatedPDF(pages: [Int]? = nil) throws -> Data {
         guard let pdf, !failedSave else { throw PDFMarkupError.invalid }
-        return try pdf.export { try library.drawing(for: item, page: $0) }
+        return try pdf.export(pages: pages) { try library.drawing(for: item, page: $0) }
     }
 
     private func openChat(includingPage: Bool, selection: ComposerDocument? = nil) async {
@@ -487,6 +515,10 @@ struct PDFMarkupView: View {
                 try library.save(record)
             }
             hasChat = true
+            if features.contains("chatFiles"), let path = item.projectPath {
+                let reference = BridgeChatFile(path: path, page: includingPage || selection != nil ? pageNumber : nil)
+                try await host.linkFile(reference, in: projectID, chat: item.chatID)
+            }
             attachment = screenshot
             if !includingPage, selection == nil {
                 let url = library.originalURL(item)
@@ -506,7 +538,7 @@ struct PDFMarkupView: View {
     }
 }
 
-private struct SaveProjectPDFSheet: View {
+struct SaveProjectPDFSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State var path: String
     let savePDF: (String) async throws -> Void

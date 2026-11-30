@@ -2,12 +2,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension EnvironmentValues {
+    @Entry var workspaceFileMoved: ((String) -> Void)? = nil
     @Entry var showWorkspaceFile: ((RepositoryFile, Int?, Int?) -> Bool)? = nil
 }
 
 struct RepositoryFilesView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.showWorkspaceFile) private var showWorkspaceFile
+    @Environment(\.workspaceFileMoved) private var workspaceFileMoved
     let host: ResOSBridge
     let projectID: String?
     var canCreateSharedFolder = false
@@ -19,6 +21,9 @@ struct RepositoryFilesView: View {
     @State private var preview: RepositoryFile?
     @State private var newEntry: BridgeFileEntry.Kind?
     @State private var canCreate = false
+    @State private var canMove = false
+    @State private var fileMove: FileMoveSheet.Source?
+    @State private var moveNotice: String?
     @State private var choosing = false
 
     private var path: String { folders.joined(separator: "/") }
@@ -52,6 +57,17 @@ struct RepositoryFilesView: View {
                     Label(entry.name, systemImage: entry.kind == .directory ? "folder" : "doc.text")
                         .lineLimit(1)
                 }
+                .contextMenu {
+                    if canMove, entry.kind == .file {
+                        let source = (folders + [entry.name]).joined(separator: "/")
+                        Button("Rename", systemImage: "pencil") {
+                            fileMove = .init(path: source, folders: folders, rename: true)
+                        }
+                        Button("Move", systemImage: "folder") {
+                            fileMove = .init(path: source, folders: folders, rename: false)
+                        }
+                    }
+                }
             }
             if let error {
                 Text(error).foregroundStyle(.secondary)
@@ -66,7 +82,10 @@ struct RepositoryFilesView: View {
         .task(id: folders) { await load() }
         .task {
             if let projectID {
-                canCreate = (try? await host.projectFeatures(projectID).contains("workspaceCreate")) == true
+                if let features = try? await host.projectFeatures(projectID) {
+                    canCreate = features.contains("workspaceCreate")
+                    canMove = features.contains("workspaceMove")
+                }
             } else {
                 canCreate = canCreateSharedFolder
             }
@@ -112,6 +131,29 @@ struct RepositoryFilesView: View {
                 }
             }
         }
+        .sheet(item: $fileMove) { source in
+            if let projectID {
+                FileMoveSheet(host: host, projectID: projectID, source: source) { result in
+                    workspaceFileMoved?(source.path)
+                    if let revision = result.revision {
+                        do {
+                            let library = PDFMarkupLibrary(namespace: host.inkOrigin, projectID: projectID)
+                            try library.movedPDF(from: source.path, to: result.path, revision: revision)
+                        } catch {
+                            moveNotice = "The file moved, but BoardGPT couldn’t update its saved PDF link."
+                        }
+                    }
+                    Task { await load() }
+                }
+            }
+        }
+        .alert("File moved", isPresented: Binding(
+            get: { moveNotice != nil }, set: { if !$0 { moveNotice = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(moveNotice ?? "")
+        }
         .fullScreenCover(item: $preview, onDismiss: { Task { await load() } }) { file in
             if let projectID {
                 if (file.name as NSString).pathExtension.lowercased() == "pdf" {
@@ -149,6 +191,103 @@ struct RepositoryFilesView: View {
             let project = try await host.addFolderProject(path)
             dismiss()
             onChooseFolder(project)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct FileMoveSheet: View {
+    struct Source: Identifiable {
+        let path: String
+        let folders: [String]
+        let rename: Bool
+        var id: String { path }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    let host: ResOSBridge
+    let projectID: String
+    let source: Source
+    let onMove: (BridgeFileMove) -> Void
+
+    @State private var folders: [String]
+    @State private var name: String
+    @State private var identity: String?
+    @State private var directories: [BridgeFileEntry]?
+    @State private var working = false
+    @State private var error: String?
+
+    init(host: ResOSBridge, projectID: String, source: Source, onMove: @escaping (BridgeFileMove) -> Void) {
+        self.host = host
+        self.projectID = projectID
+        self.source = source
+        self.onMove = onMove
+        _folders = State(initialValue: source.folders)
+        _name = State(initialValue: (source.path as NSString).lastPathComponent)
+    }
+
+    private var destination: String { (folders + [name]).joined(separator: "/") }
+    private var validName: Bool {
+        !name.isEmpty && !name.hasPrefix(".") && !name.contains("/") && !name.contains("\\")
+            && name.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if source.rename {
+                    TextField("File name", text: $name)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } else {
+                    if !folders.isEmpty {
+                        Button("Parent folder", systemImage: "chevron.up") { folders.removeLast() }
+                    }
+                    ForEach(directories ?? []) { directory in
+                        Button(directory.name, systemImage: "folder") { folders.append(directory.name) }
+                    }
+                    if directories == nil && error == nil { ProgressView() }
+                }
+                LabeledContent("Destination", value: destination)
+                if let error { Text(error).foregroundStyle(.secondary) }
+            }
+            .disabled(working)
+            .navigationTitle(source.rename ? "Rename file" : "Move file")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(working) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(source.rename ? "Rename" : "Move") { Task { await move() } }
+                        .disabled(!validName || destination == source.path || identity == nil || working)
+                }
+            }
+            .task {
+                do { identity = try await host.fileIdentity(project: projectID, path: source.path) }
+                catch { self.error = error.localizedDescription }
+            }
+            .task(id: folders) {
+                guard !source.rename else { return }
+                directories = nil
+                do {
+                    let entries = try await host.files(project: projectID, folder: folders.joined(separator: "/"))
+                    try Task.checkCancellation()
+                    directories = entries.filter { $0.kind == .directory }
+                } catch {
+                    if !Task.isCancelled { self.error = error.localizedDescription }
+                }
+            }
+        }
+        .interactiveDismissDisabled(working)
+    }
+
+    private func move() async {
+        guard let identity, validName, !working else { return }
+        working = true
+        defer { working = false }
+        do {
+            let result = try await host.moveFile(project: projectID, path: source.path, to: destination, identity: identity)
+            onMove(result)
+            dismiss()
         } catch {
             self.error = error.localizedDescription
         }
@@ -269,6 +408,7 @@ struct RepositoryFilePreview: View {
     @State private var showLatest = false
     @State private var operationError: String?
     @State private var selection: ComposerDocument?
+    @State private var selectionLine: Int?
     @State private var error: String?
     @State private var attempt = 0
     @State private var finding = false
@@ -277,6 +417,8 @@ struct RepositoryFilePreview: View {
     @State private var searchMessage: String?
     @State private var chatID = UUID().uuidString.lowercased()
     @State private var openingChat = false
+    @State private var canLinkChatFile = false
+    @State private var choosingChat = false
     @State private var chatAttachment: ComposerDocument?
     @State private var showChat = false
 
@@ -380,6 +522,15 @@ struct RepositoryFilePreview: View {
                         if text != nil, !rendered {
                             Button("Find in file", systemImage: "magnifyingglass") { finding.toggle() }
                         }
+                        if canLinkChatFile, let text {
+                            Menu("Discuss file", systemImage: "bubble.left") {
+                                Button("Discuss file", systemImage: "plus.bubble") {
+                                    Task { await ask(about: .selection(text, from: file.id)) }
+                                }
+                                Button("Add to existing chat", systemImage: "link") { choosingChat = true }
+                            }
+                            .disabled(openingChat)
+                        }
                         if let selection, !rendered {
                             Button("Ask about selection", systemImage: "text.bubble") {
                                 Task { await ask(about: selection) }
@@ -457,6 +608,21 @@ struct RepositoryFilePreview: View {
             } message: {
                 Text(operationError ?? "")
             }
+            .sheet(isPresented: $choosingChat, onDismiss: {
+                if chatAttachment != nil { showChat = true }
+            }) {
+                FileChatPicker(host: host, projectID: projectID, file: chatReference) { chat in
+                    chatID = chat.id
+                    chatAttachment = selection ?? .selection(text ?? "", from: file.id)
+                    choosingChat = false
+                }
+            }
+            .onChange(of: showChat) { _, shown in
+                if !shown {
+                    chatAttachment = nil
+                    chatID = UUID().uuidString.lowercased()
+                }
+            }
             .navigationDestination(isPresented: $showChat) {
                 ConversationView(host: host, projectID: projectID, chatID: chatID, initialDocument: chatAttachment)
             }
@@ -473,6 +639,7 @@ struct RepositoryFilePreview: View {
             canEdit = (try? await host.projectFeatures(projectID).contains("workspaceEdit")) == true
         }
         .task(id: attempt) { await load() }
+        .task { canLinkChatFile = (try? await host.features().contains("chatFiles")) == true }
     }
 
     private func load() async {
@@ -568,9 +735,14 @@ struct RepositoryFilePreview: View {
         let excerpt = String(text[selected])
         guard !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let firstLine = text[..<selected.lowerBound].count { $0.isNewline } + 1
+        selectionLine = firstLine
         let lastLine = firstLine + excerpt.count { $0.isNewline } - (excerpt.last?.isNewline == true ? 1 : 0)
         let location = firstLine == lastLine ? "line \(firstLine)" : "lines \(firstLine)–\(lastLine)"
         return .selection(excerpt, from: "\(file.id), \(location)")
+    }
+
+    private var chatReference: BridgeChatFile {
+        BridgeChatFile(path: file.id, line: selection == nil ? initialLine : selectionLine)
     }
 
     private func ask(about excerpt: ComposerDocument) async {
@@ -584,8 +756,63 @@ struct RepositoryFilePreview: View {
             }
             let chat = try await host.createChat(id: chatID, project: projectID)
             guard chat.id == chatID else { throw BridgeError.invalidResponse }
+            if canLinkChatFile { try await host.linkFile(chatReference, in: projectID, chat: chatID) }
             chatAttachment = excerpt
             showChat = true
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+struct FileChatPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    let host: ResOSBridge
+    let projectID: String
+    let file: BridgeChatFile
+    let onLink: (BridgeChat) -> Void
+
+    @State private var chats: [BridgeChat]?
+    @State private var linking = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List(chats ?? []) { chat in
+                Button(chat.title) { Task { await link(chat) } }
+                    .disabled(linking)
+            }
+            .overlay {
+                if chats?.isEmpty == true {
+                    ContentUnavailableView("No chats in this project", systemImage: "bubble.left")
+                } else if chats == nil && error == nil {
+                    ProgressView()
+                }
+            }
+            .navigationTitle("Add to existing chat")
+            .toolbar { Button("Cancel") { dismiss() }.disabled(linking) }
+            .alert("Can’t link file", isPresented: Binding(
+                get: { error != nil }, set: { if !$0 { error = nil } }
+            )) {
+                Button("OK", role: .cancel) { if chats == nil { dismiss() } }
+            } message: {
+                Text(error ?? "")
+            }
+            .task {
+                do { chats = BridgeChat.orderedByActivity(try await host.chats(project: projectID)) }
+                catch { self.error = error.localizedDescription }
+            }
+        }
+        .interactiveDismissDisabled(linking)
+    }
+
+    private func link(_ chat: BridgeChat) async {
+        guard !linking else { return }
+        linking = true
+        defer { linking = false }
+        do {
+            try await host.linkFile(file, in: projectID, chat: chat.id)
+            onLink(chat)
         } catch {
             self.error = error.localizedDescription
         }

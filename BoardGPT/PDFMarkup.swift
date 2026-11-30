@@ -5,8 +5,8 @@ import UniformTypeIdentifiers
 
 struct PDFMarkup: Codable, Identifiable, Hashable {
     let id: UUID
-    let name: String
-    let projectPath: String?
+    var name: String
+    var projectPath: String?
     let revision: String?
     var hasChat = false
     var lastPage: Int?
@@ -94,6 +94,14 @@ struct PDFMarkupLibrary {
         }.max { $0.1 < $1.1 }?.0
     }
 
+    func movedPDF(from source: String, to destination: String, revision: String) throws {
+        for var item in try records() where item.projectPath == source && item.revision == revision {
+            item.projectPath = destination
+            item.name = (destination as NSString).lastPathComponent
+            try save(item)
+        }
+    }
+
     func note(for item: PDFMarkup, page: Int) throws -> String {
         do {
             return try String(contentsOf: directory(item.id).appendingPathComponent("page-\(page).txt"), encoding: .utf8)
@@ -174,12 +182,14 @@ struct MarkupPDF {
         return try MarkupPDFPage(page)
     }
 
-    func export(drawings: (Int) throws -> PKDrawing) throws -> Data {
-        let renderer = UIGraphicsPDFRenderer(bounds: try page(1).bounds)
+    func export(pages: [Int]? = nil, drawings: (Int) throws -> PKDrawing) throws -> Data {
+        let pages = pages ?? Array(1...pageCount)
+        guard let first = pages.first, Set(pages).count == pages.count else { throw PDFMarkupError.invalid }
+        let renderer = UIGraphicsPDFRenderer(bounds: try page(first).bounds)
         var exportError: Error?
         let data = renderer.pdfData { output in
             do {
-                for number in 1...pageCount {
+                for number in pages {
                     try autoreleasepool {
                         let page = try page(number)
                         let drawing = try drawings(number)
@@ -233,18 +243,20 @@ struct MarkupPDFPage {
         ink.image(from: bounds, scale: scale).draw(in: bounds)
     }
 
-    func preview(with ink: PKDrawing = PKDrawing()) -> UIImage {
+    func preview(with ink: PKDrawing = PKDrawing(), region: CGRect? = nil) -> UIImage {
+        let area = region.map { $0.intersection(bounds) }.flatMap { $0.isNull || $0.isEmpty ? nil : $0 } ?? bounds
         let format = UIGraphicsImageRendererFormat()
         format.opaque = true
-        format.scale = min(3, 2000 / longEdge)
-        return UIGraphicsImageRenderer(size: bounds.size, format: format).image { output in
+        format.scale = min(3, 2000 / max(area.width, area.height))
+        return UIGraphicsImageRenderer(size: area.size, format: format).image { output in
+            output.cgContext.translateBy(x: -area.minX, y: -area.minY)
             draw(in: output.cgContext)
             drawInk(ink, scale: format.scale)
         }
     }
 
-    func screenshot(with ink: PKDrawing, context: String) throws -> Screenshot {
-        guard let data = preview(with: ink).jpegData(compressionQuality: 0.92) else { throw PDFMarkupError.invalid }
+    func screenshot(with ink: PKDrawing, context: String, region: CGRect? = nil) throws -> Screenshot {
+        guard let data = preview(with: ink, region: region).jpegData(compressionQuality: 0.92) else { throw PDFMarkupError.invalid }
         return try Screenshot.prepare(data, context: context)
     }
 }

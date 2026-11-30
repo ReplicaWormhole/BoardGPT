@@ -258,7 +258,8 @@ final class BoardGPTUITests: XCTestCase {
         canvas.pinch(withScale: 1.5, velocity: 1)
         XCTAssertGreaterThan(message.frame.width, originalWidth * 1.2)
         canvas.pinch(withScale: 0.5, velocity: -1)
-        XCTAssertEqual(message.frame.width, originalWidth, accuracy: 3)
+        XCTAssertLessThan(message.frame.width, originalWidth * 0.9)
+        XCTAssertEqual(canvas.frame.width, app.webViews.firstMatch.frame.width, accuracy: 3)
     }
 
     @MainActor
@@ -455,6 +456,43 @@ final class BoardGPTUITests: XCTestCase {
         sidebar.tap()
         XCTAssertTrue(chat.isHittable)
         XCTAssertEqual(composer.value as? String, "Unsent sidebar draft")
+    }
+
+    @MainActor
+    func testNotebookManagementMenus() throws {
+        guard ProcessInfo.processInfo.environment["BOARDGPT_SMOKE_MANAGEMENT"] == "1" else {
+            throw XCTSkip("This check requires an isolated bridge with disposable chats and projects.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-live-smoke")
+        app.launch()
+
+        let project = app.buttons["project-sidebar_fixture"]
+        XCTAssertTrue(project.waitForExistence(timeout: 12))
+        project.tap()
+        let root = app.buttons["chat-sidebar_chat"]
+        XCTAssertTrue(root.waitForExistence(timeout: 8))
+        app.buttons["discussion-tree-sidebar_chat"].tap()
+        let child = app.buttons["chat-discussion_fixture"]
+        XCTAssertTrue(child.waitForExistence(timeout: 8))
+        child.press(forDuration: 1.2)
+        let action = app.buttons["Delete discussion"].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        action.tap()
+        XCTAssertTrue(app.staticTexts["Delete conversation?"].waitForExistence(timeout: 5))
+        app.buttons["Delete discussion"].firstMatch.tap()
+        XCTAssertTrue(child.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(root.exists)
+
+        app.buttons["Workspace fixture"].firstMatch.tap()
+        XCTAssertTrue(project.waitForExistence(timeout: 8))
+        let other = app.buttons["project-pdf_fixture"]
+        other.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Delete project"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Delete project"].firstMatch.tap()
+        app.buttons["Delete project"].firstMatch.tap()
+        XCTAssertTrue(other.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(project.exists)
     }
 
     @MainActor
@@ -936,6 +974,18 @@ final class BoardGPTUITests: XCTestCase {
         let pages = app.buttons["Pages"]
         XCTAssertTrue(pages.waitForExistence(timeout: 10))
         pages.tap()
+        app.buttons["Page actions"].tap()
+        app.buttons["Extract pages"].tap()
+        XCTAssertTrue(app.navigationBars["Extract pages"].waitForExistence(timeout: 8))
+        let extractPage = app.switches["Page 2"]
+        extractPage.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["Save copy"].isEnabled)
+        app.navigationBars["Extract pages"].buttons.firstMatch.tap()
+        app.buttons["Page actions"].tap()
+        app.buttons["Reorder pages"].tap()
+        XCTAssertTrue(app.navigationBars["Reorder pages"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Edit"].exists)
+        app.navigationBars["Reorder pages"].buttons.firstMatch.tap()
         app.buttons["Page 2"].tap()
         app.navigationBars["paper + draft.pdf"].buttons["Draw"].tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))

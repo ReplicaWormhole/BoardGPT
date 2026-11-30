@@ -222,11 +222,13 @@
 
   let paperWidth;
   let paperHeight = 0;
+  let inkRight = 0;
+  let inkBottom = 0;
   let scale = 1;
   let magnification = 1;
   function sizePaper() {
     if (!paperWidth) return;
-    paper.style.height = Math.ceil(Math.max(paperHeight, timeline.offsetHeight) * scale) + "px";
+    paper.style.height = Math.ceil(Math.max(window.innerHeight, Math.max(paperHeight, inkBottom, timeline.offsetHeight) * scale)) + "px";
   }
 
   function fitPage() {
@@ -240,15 +242,17 @@
     // A transform scales every glyph and the selection geometry on older WebKit versions.
     timeline.style.transform = `translateX(${left}px) scale(${scale})`;
     timeline.style.minHeight = window.innerHeight / fit + "px";
-    paper.style.width = Math.ceil(viewportWidth * magnification) + "px";
+    paper.style.width = Math.ceil(Math.max(viewportWidth, viewportWidth * magnification, left + inkRight * scale)) + "px";
     sizePaper();
   }
 
   window.addEventListener("resize", fitPage);
   new ResizeObserver(sizePaper).observe(timeline);
 
-  window.setBoardPaperHeight = (height, revealFrom) => {
+  window.setBoardPaperHeight = (height, revealFrom, right = 0, bottom = 0) => {
     paperHeight = height;
+    inkRight = right;
+    inkBottom = bottom;
     fitPage();
     if (revealFrom !== null) window.scrollTo(window.scrollX, revealFrom * scale);
   };

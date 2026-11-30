@@ -101,6 +101,16 @@ struct PDFMarkupTests {
         #expect(try redPixels(in: exported.page(1).preview()) == 0)
         #expect(try redPixels(in: exported.page(2).preview()) > 100)
         #expect(try redPixels(in: page.preview()) == 0)
+
+        let extracted = try MarkupPDF(data: pdf.export(pages: [2]) { _ in ink })
+        #expect(extracted.pageCount == 1)
+        #expect(try extracted.page(1).bounds == page.bounds)
+        #expect(try redPixels(in: extracted.page(1).preview()) > 100)
+        let reordered = try MarkupPDF(data: pdf.export(pages: [2, 1]) { $0 == 2 ? ink : .init() })
+        #expect(try reordered.page(1).bounds == page.bounds)
+        #expect(try redPixels(in: reordered.page(1).preview()) > 100)
+        #expect(try redPixels(in: reordered.page(2).preview()) == 0)
+        #expect(throws: PDFMarkupError.self) { try pdf.export(pages: []) { _ in .init() } }
     }
 
     @Test func croppedAndMovedPDFInkReopensAndExports() throws {

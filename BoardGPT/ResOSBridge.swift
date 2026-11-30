@@ -61,6 +61,25 @@ struct BridgeFileContents: Decodable {
     let revision: String?
 }
 
+struct BridgeFileMove: Decodable {
+    let path: String
+    let revision: String?
+}
+
+struct BridgeChatFile: Codable, Hashable, Identifiable {
+    let path: String
+    var page: Int? = nil
+    var line: Int? = nil
+
+    var id: Self { self }
+    var link: ProjectFileLink? {
+        var components = URLComponents()
+        components.path = path
+        components.fragment = page.map { "page=\($0)" } ?? line.map { "L\($0)" }
+        return components.string.flatMap { ProjectFileLink($0) }
+    }
+}
+
 struct BridgeConversation: Decodable {
     let id: String
     var title: String
@@ -69,6 +88,8 @@ struct BridgeConversation: Decodable {
     var source: BridgeAnchor?
     var discussions: [BridgeDiscussion]?
     var pendingRequests: BridgePendingRequests?
+    var files: [BridgeChatFile]? = nil
+    var inkPDFRevision: String? = nil
 
     static func sample() throws -> Self {
         guard let url = Bundle.main.url(forResource: "BridgeFixture", withExtension: "json") else {
@@ -86,6 +107,7 @@ struct BridgeMessage: Codable, Equatable, Identifiable {
     let role: Role
     let source: String
     var imageId: String?
+    var inkPage: BridgeInkPage? = nil
 
     static func sample(role: Role, source: String) -> Self {
         let id = UUID().uuidString
@@ -210,7 +232,7 @@ struct BridgeModel: Decodable, Identifiable {
 }
 
 struct BridgePrompt: Encodable {
-    private enum CodingKeys: String, CodingKey { case requestId, source, imageJPEG, model, effort, queueNext }
+    private enum CodingKeys: String, CodingKey { case requestId, source, imageJPEG, model, effort, queueNext, inkPage }
 
     let requestId = UUID().uuidString.lowercased()
     let source: String
@@ -219,6 +241,12 @@ struct BridgePrompt: Encodable {
     var model: String?
     var effort: String?
     var queueNext: Bool?
+    var inkPage: BridgeInkPage? = nil
+}
+
+struct BridgeInkPage: Codable, Equatable {
+    let revision: String
+    let page: Int
 }
 
 struct BridgeSteerPrompt: Encodable, Equatable {
@@ -293,6 +321,12 @@ struct ResOSBridge {
         try await load(["v1", "projects"], body: JSONEncoder().encode(["path": path]))
     }
 
+    func removeProject(_ project: String) async throws {
+        struct Removed: Decodable { let id: String }
+        let removed: Removed = try await load(["v1", "projects", project, "remove"], body: Data("{}".utf8))
+        guard removed.id == project else { throw BridgeError.invalidResponse }
+    }
+
     func chats(project: String) async throws -> [BridgeChat] {
         try await load(["v1", "projects", project, "conversations"])
     }
@@ -308,8 +342,40 @@ struct ResOSBridge {
         try await load(["v1", "projects", project, "conversations"], body: JSONEncoder().encode(["id": id]))
     }
 
+    func linkFile(_ file: BridgeChatFile, in project: String, chat: String) async throws {
+        let files: [BridgeChatFile] = try await load(["v1", "projects", project, "conversations", chat, "files"],
+                                                    body: JSONEncoder().encode(file))
+        guard files.contains(file) else { throw BridgeError.invalidResponse }
+    }
+
+    func publishInkPDF(_ pdf: Data, in project: String, chat: String) async throws -> String {
+        guard pdf.count <= 32 * 1024 * 1024 else { throw PDFMarkupError.tooLarge }
+        struct Revision: Decodable { let revision: String }
+        let (data, _) = try await request(["v1", "projects", project, "conversations", chat, "ink-pdf"],
+                                          body: pdf, contentType: "application/pdf")
+        let result = try JSONDecoder().decode(Revision.self, from: data)
+        guard result.revision.utf8.count == 64,
+              result.revision.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw BridgeError.invalidResponse
+        }
+        return result.revision
+    }
+
     func files(project: String, folder: String) async throws -> [BridgeFileEntry] {
         try await load(["v1", "projects", project, "workspace"], relativePath: folder)
+    }
+
+    func fileIdentity(project: String, path: String) async throws -> String {
+        struct Response: Decodable { let identity: String }
+        let response: Response = try await load(["v1", "projects", project, "workspace-file-identity"], relativePath: path)
+        return response.identity
+    }
+
+    func moveFile(project: String, path: String, to destination: String, identity: String) async throws -> BridgeFileMove {
+        let body = try JSONEncoder().encode(["destination": destination, "identity": identity])
+        let result: BridgeFileMove = try await load(["v1", "projects", project, "workspace-move"], body: body, relativePath: path)
+        guard result.path == destination else { throw BridgeError.invalidResponse }
+        return result
     }
 
     func sharedFolders(in folder: String) async throws -> [BridgeFileEntry] {
@@ -400,6 +466,14 @@ struct ResOSBridge {
         let renamed: BridgeChat = try await load(["v1", "projects", project, "conversations", chat, "rename"], body: body)
         guard renamed.id == chat, !renamed.title.isEmpty else { throw BridgeError.invalidResponse }
         return renamed
+    }
+
+    func deleteChat(_ chat: String, in project: String) async throws -> Set<String> {
+        struct Deleted: Decodable { let deleted: Set<String> }
+        let result: Deleted = try await load(["v1", "projects", project, "conversations", chat, "delete"],
+                                             body: Data("{}".utf8))
+        guard result.deleted.contains(chat) else { throw BridgeError.invalidResponse }
+        return result.deleted
     }
 
     func features() async throws -> Set<String> {

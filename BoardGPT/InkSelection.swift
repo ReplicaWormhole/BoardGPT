@@ -271,13 +271,20 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
         if selectionBounds.contains(configuration.sourcePoint) {
-            return UIMenu(children: [
+            var actions = [
                 UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in self?.copy() },
                 UIAction(title: "Crop", image: UIImage(systemName: "crop")) { [weak self] _ in
                     self?.setCropping(true)
                     if let self { showOutline(selectionBounds, crop: true) }
                 },
-            ])
+            ]
+            if let ask = canvas?.onAskAboutInk {
+                let bounds = selectionBounds
+                actions.append(UIAction(title: "Ask about this drawing", image: UIImage(systemName: "text.bubble")) { _ in
+                    ask(bounds)
+                })
+            }
+            return UIMenu(children: actions)
         }
         return UIMenu(children: [
             UIAction(title: "Paste", image: UIImage(systemName: "clipboard")) { [weak self] _ in

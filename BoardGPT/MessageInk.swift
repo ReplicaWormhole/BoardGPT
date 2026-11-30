@@ -190,6 +190,7 @@ private struct MessageCanvas: UIViewRepresentable {
 }
 
 final class PencilInkCanvas: PKCanvasView, UIPencilInteractionDelegate {
+    var onAskAboutInk: ((CGRect) -> Void)?
     private let inkUndoManager = UndoManager()
     private lazy var selection = InkSelection(canvas: self)
     private let pencilInteraction = UIPencilInteraction()

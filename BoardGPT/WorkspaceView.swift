@@ -2,6 +2,39 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 
+private struct ConversationRoute: Hashable {
+    let id = UUID()
+    let chatID: String
+    let view: AnyView
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
+private extension EnvironmentValues {
+    @Entry var pushConversation: ((ConversationRoute) -> Void)? = nil
+}
+
+private struct ConversationNavigation<Root: View>: View {
+    var deletedChats: Set<String> = []
+    @ViewBuilder let root: (@escaping (ConversationRoute) -> Void) -> Root
+    @State private var path: [ConversationRoute] = []
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            root({ path.append($0) }).navigationDestination(for: ConversationRoute.self) { route in
+                route.view
+            }
+        }
+        .environment(\.pushConversation, { path.append($0) })
+        .onChange(of: deletedChats) {
+            if let deleted = path.firstIndex(where: { deletedChats.contains($0.chatID) }) {
+                path.removeSubrange(deleted...)
+            }
+        }
+    }
+}
+
 struct WorkspaceView: View {
     @AppStorage("resOSOrigin") private var origin = ""
     @AppStorage("boardAppearance") private var appearance = BoardAppearance.system
@@ -12,7 +45,6 @@ struct WorkspaceView: View {
     @State private var connecting = false
     @State private var connectionError: String?
     @State private var sample = SampleNotebook()
-    @State private var showingSample = false
 
     var body: some View {
         Group {
@@ -21,7 +53,7 @@ struct WorkspaceView: View {
             } else if restoring {
                 ProgressView("Opening BoardGPT")
             } else {
-                NavigationStack {
+                ConversationNavigation { push in
                     Form {
                         Section("Connect to Linux") {
                             TextField("HTTPS origin", text: $origin)
@@ -40,13 +72,13 @@ struct WorkspaceView: View {
                         }
                         .disabled(connecting)
                         Section {
-                            Button("Open sample conversation") { showingSample = true }
+                            Button("Open sample conversation") {
+                                push(ConversationRoute(chatID: SampleNotebook.rootID,
+                                                       view: AnyView(ConversationView(sample: sample, chatID: SampleNotebook.rootID))))
+                            }
                         }
                     }
                     .navigationTitle("BoardGPT")
-                    .navigationDestination(isPresented: $showingSample) {
-                        ConversationView(sample: sample, chatID: SampleNotebook.rootID)
-                    }
                     .toolbar { BoardAppearanceMenu() }
                 }
             }
@@ -161,6 +193,11 @@ private struct ProjectsView: View {
     @State private var filesByProject: [String: Bool] = [:]
     @State private var activityRefresh = UUID()
     @State private var openedFile: OpenFile?
+    @State private var showingProjects = false
+    @State private var projectToRemove: BridgeProject?
+    @State private var removingProject = false
+    @State private var projectActionError: String?
+    @State private var deletedChats: Set<String> = []
 
     init(host: ResOSBridge, initialProjects: [BridgeProject]?, disconnect: @escaping () throws -> Void) {
         self.host = host
@@ -188,20 +225,21 @@ private struct ProjectsView: View {
                         .padding(.horizontal, 8)
                         .background(.bar)
                 }
-                NavigationStack {
+                ConversationNavigation(deletedChats: deletedChats) { _ in
                     Group {
                         if let selectedProject, let selectedChatID {
                             ConversationView(host: host, projectID: selectedProject.id, chatID: selectedChatID,
                                              answerFocus: recentAnswer?.projectId == selectedProject.id
                                                 && recentAnswer?.conversationId == selectedChatID ? answerFocus : nil,
                                              onRename: { renamedChat = $0 },
-                                             onActivity: { activityRefresh = UUID() })
+                                             onActivity: { activityRefresh = UUID() }, deletedChats: deletedChats)
                                 .id([selectedProject.id, selectedChatID])
                         } else {
                             ContentUnavailableView("Select a chat", systemImage: "bubble.left")
                         }
                     }
                 }
+                .id(selectedChatID)
                 .accessibilityHidden(openedFile != nil)
                 .overlay {
                     if let selectedProject, let openedFile {
@@ -217,6 +255,7 @@ private struct ProjectsView: View {
                         }
                         .id(openedFile.file.id)
                         .environment(\.showWorkspaceFile, nil)
+                        .environment(\.pushConversation, nil)
                         .background(.background)
                     }
                 }
@@ -236,7 +275,11 @@ private struct ProjectsView: View {
             if horizontalSizeClass != .regular { sidebarVisible = false }
             return true
         })
+        .environment(\.workspaceFileMoved, { path in
+            if openedFile?.file.id == path { openedFile = nil }
+        })
         .onChange(of: selectedProjectID) {
+            deletedChats = []
             openedFile = nil
             if recentAnswer?.projectId != selectedProjectID {
                 selectedChatID = nil
@@ -282,18 +325,19 @@ private struct ProjectsView: View {
                               browsingFiles: Binding(
                                 get: { filesByProject[selectedProject.id] ?? false },
                                 set: { filesByProject[selectedProject.id] = $0 }
-                              ), renamedChat: renamedChat, activityRefresh: activityRefresh) {
+                              ), renamedChat: renamedChat, activityRefresh: activityRefresh, onDelete: { removed in
+                        deletedChats.formUnion(removed)
+                        if let answer = recentAnswer, removed.contains(answer.conversationId) {
+                            recentAnswer = nil
+                            answerFocus = nil
+                        }
+                    }) {
                         openedFile = nil
                         if horizontalSizeClass != .regular { sidebarVisible = false }
                     }
                     .id(selectedProject.id)
                 } else {
-                    List(projects ?? []) { project in
-                        Button { selectedProjectID = project.id } label: {
-                            Label(project.name, systemImage: "folder")
-                        }
-                        .accessibilityIdentifier("project-" + project.id)
-                    }
+                    projectList
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -302,17 +346,7 @@ private struct ProjectsView: View {
                     if sidebarVisible { sidebarToggle }
                 }
                 ToolbarItem(placement: .principal) {
-                    Menu {
-                        ForEach(projects ?? []) { project in
-                            Button {
-                                selectedProjectID = project.id
-                            } label: {
-                                if project.id == selectedProjectID { Label(project.name, systemImage: "checkmark") }
-                                else { Text(project.name) }
-                            }
-                            .accessibilityIdentifier("project-" + project.id)
-                        }
-                    } label: {
+                    Button { showingProjects = true } label: {
                         Label(selectedProject?.name ?? "Projects", systemImage: "chevron.down")
                             .lineLimit(1)
                     }
@@ -335,6 +369,13 @@ private struct ProjectsView: View {
             }
         }
         .background(.background)
+        .sheet(isPresented: $showingProjects) {
+            NavigationStack {
+                projectList
+                    .navigationTitle("Projects")
+                    .toolbar { Button("Done") { showingProjects = false } }
+            }
+        }
         .sheet(isPresented: $addingProject) {
             if capabilities.contains("folderPicker") {
                 NavigationStack {
@@ -392,6 +433,57 @@ private struct ProjectsView: View {
         }
     }
 
+    private var projectList: some View {
+        List(projects ?? []) { project in
+            Button {
+                selectedProjectID = project.id
+                showingProjects = false
+            } label: {
+                Label(project.name, systemImage: project.id == selectedProjectID ? "checkmark" : "folder")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("project-" + project.id)
+            .contextMenu {
+                if capabilities.contains("removeProject") {
+                    Button("Delete project", systemImage: "trash", role: .destructive) { projectToRemove = project }
+                        .disabled(removingProject)
+                }
+            }
+        }
+        .confirmationDialog("Delete project?", isPresented: Binding(
+            get: { projectToRemove != nil }, set: { if !$0 { projectToRemove = nil } }
+        ), titleVisibility: .visible, presenting: projectToRemove) { project in
+            Button("Delete project", role: .destructive) { Task { await removeProject(project) } }
+        } message: { project in
+            Text("Remove \(project.name) and its chats from the workspace? Relink the same folder to recover the chats. Linux files stay in place.")
+        }
+        .alert("Can’t delete project", isPresented: Binding(
+            get: { projectActionError != nil }, set: { if !$0 { projectActionError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(projectActionError ?? "")
+        }
+    }
+
+    private func removeProject(_ project: BridgeProject) async {
+        guard !removingProject else { return }
+        removingProject = true
+        defer { removingProject = false }
+        do {
+            try await host.removeProject(project.id)
+            projects?.removeAll { $0.id == project.id }
+            if selectedProjectID == project.id { selectedProjectID = nil }
+            if recentAnswer?.projectId == project.id {
+                recentAnswer = nil
+                answerFocus = nil
+            }
+        } catch {
+            projectActionError = error.localizedDescription
+        }
+    }
+
     private func selectAddedProject(_ project: BridgeProject) {
         var updated = projects ?? []
         if !updated.contains(where: { $0.id == project.id }) { updated.append(project) }
@@ -410,7 +502,7 @@ private struct ProjectsView: View {
     }
 
     private func load(retrying: Bool = false) async {
-        guard !loading, !addingProject else { return }
+        guard !loading, !addingProject, !removingProject else { return }
         loading = true
         defer { loading = false }
         for attempt in 0...(retrying ? 2 : 0) {
@@ -573,6 +665,7 @@ private struct ChatsView: View {
     @Binding var browsingFiles: Bool
     let renamedChat: BridgeChat?
     let activityRefresh: UUID
+    let onDelete: (Set<String>) -> Void
     let showChat: () -> Void
 
     @State private var chats: [BridgeChat] = []
@@ -580,6 +673,9 @@ private struct ChatsView: View {
     @State private var loaded = false
     @State private var loading = false
     @State private var creating = false
+    @State private var chatToDelete: BridgeChat?
+    @State private var deleting = false
+    @State private var deletionError: String?
     @State private var newChatID = UUID().uuidString.lowercased()
     @State private var browsingPDFs = false
     @State private var error: String?
@@ -661,6 +757,11 @@ private struct ChatsView: View {
                 .accessibilityIdentifier("chat-" + chat.id)
                 .accessibilityAddTraits(selection == chat.id ? .isSelected : [])
                 .contextMenu {
+                    if capabilities.contains("deleteChat") {
+                        Button(chat.parentId == nil ? "Delete chat" : "Delete discussion",
+                               systemImage: "trash", role: .destructive) { chatToDelete = chat }
+                            .disabled(deleting)
+                    }
                     if row.hasChildren {
                         Button(expanded.contains(chat.id) ? "Hide discussions" : "Show discussions") {
                             toggleDiscussions(of: chat.id)
@@ -727,6 +828,22 @@ private struct ChatsView: View {
                 .background(.bar)
             }
         }
+        .confirmationDialog("Delete conversation?", isPresented: Binding(
+            get: { chatToDelete != nil }, set: { if !$0 { chatToDelete = nil } }
+        ), titleVisibility: .visible, presenting: chatToDelete) { chat in
+            Button(chat.parentId == nil ? "Delete chat" : "Delete discussion", role: .destructive) {
+                Task { await delete(chat) }
+            }
+        } message: { chat in
+            Text("Delete \(chat.title), its replies, and all discussions beneath it?")
+        }
+        .alert("Can’t delete conversation", isPresented: Binding(
+            get: { deletionError != nil }, set: { if !$0 { deletionError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(deletionError ?? "")
+        }
         .onChange(of: selection) { searchFocused = false }
         .refreshable { await load() }
     }
@@ -759,15 +876,34 @@ private struct ChatsView: View {
     }
 
     private func load() async {
-        guard !loading, !creating else { return }
+        guard !loading, !creating, !deleting else { return }
         loading = true
         defer { loading = false }
         do {
-            chats = try await host.chats(project: project.id)
+            let updated = try await host.chats(project: project.id)
+            guard !deleting else { return }
+            chats = updated
             loaded = true
             error = nil
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    private func delete(_ chat: BridgeChat) async {
+        guard !deleting else { return }
+        deleting = true
+        defer { deleting = false }
+        do {
+            let removed = try await host.deleteChat(chat.id, in: project.id)
+            chats.removeAll { removed.contains($0.id) }
+            expanded.subtract(removed)
+            if let selection, removed.contains(selection) {
+                self.selection = chat.parentId
+            }
+            onDelete(removed)
+        } catch {
+            deletionError = error.localizedDescription
         }
     }
 
@@ -830,6 +966,7 @@ struct ConversationView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.pushConversation) private var pushConversation
     @Environment(\.showWorkspaceFile) private var showWorkspaceFile
     @Environment(\.scenePhase) private var scenePhase
     @State private var dictation = ComposerDictation()
@@ -914,6 +1051,12 @@ struct ConversationView: View {
     @State private var showingPages = false
     @State private var exportingChat = false
     @State private var exportedChat: ProjectFileTransfer?
+    @State private var canShareInk = false
+    @State private var inkRefresh = UUID()
+    @State private var publishedInkRefresh: UUID?
+    @State private var publishingInk = false
+    @State private var draftInkPage: BridgeInkPage?
+    @State private var inkScreenshotID: UUID?
     @State private var canRename = false
     @State private var showingRename = false
     @State private var renaming = false
@@ -957,6 +1100,8 @@ struct ConversationView: View {
         })
     }
 
+    private var deletedChats: Set<String> = []
+
     init(sample: SampleNotebook, chatID: String, focus: BridgeAnchor? = nil, revealInParent: ((BridgeAnchor) -> Void)? = nil) {
         self.sample = sample
         self.chatID = chatID
@@ -973,13 +1118,15 @@ struct ConversationView: View {
     init(host: ResOSBridge, projectID: String, chatID: String, focus: BridgeAnchor? = nil,
          revealInParent: ((BridgeAnchor) -> Void)? = nil, initialScreenshot: Screenshot? = nil,
          initialDocument: ComposerDocument? = nil, answerFocus: ChatTimeline.AnswerFocus? = nil,
-         onRename: ((BridgeChat) -> Void)? = nil, onActivity: (() -> Void)? = nil) {
+         onRename: ((BridgeChat) -> Void)? = nil, onActivity: (() -> Void)? = nil,
+         deletedChats: Set<String> = []) {
         self.host = host
         self.projectID = projectID
         self.chatID = chatID
         self.revealInParent = revealInParent
         self.answerFocus = answerFocus
         self.onRename = onRename
+        self.deletedChats = deletedChats
         self.onActivity = onActivity
         sample = nil
         _focusSelection = State(initialValue: focus)
@@ -992,188 +1139,7 @@ struct ConversationView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let conversation {
-                ChatTimeline(
-                    snapshot: .init(
-                        messages: conversation.messages,
-                        discussions: conversation.discussions ?? [],
-                        canDiscuss: canDiscuss,
-                        canOpenFiles: canOpenProjectFiles,
-                        source: conversation.source,
-                        focus: focusSelection,
-                        focusRequest: focusRequest,
-                        answerFocus: answerFocus,
-                        archivedMessage: archivedMessage,
-                        activeMessageIDs: conversation.runs.filter { !$0.status.isFinished }.map(\.id),
-                        legacyReplySpacingIDs: legacyReplySpacing.flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? [],
-                        latexTypography: savedTypography == "latex"
-                    ),
-                    inkStore: conversationInkStore,
-                    paper: paperStyle,
-                    inkEnabled: inkEnabled,
-                    inkStyle: ChatInkStyle(tool: inkTool, tip: inkTip, size: inkSize, color: inkColor,
-                                           opacity: inkOpacity, eraserMode: eraserMode, eraserSize: eraserSize,
-                                           selectionMode: selectionMode),
-                    fingerInk: fingerInk,
-                    undoInkRequest: undoInkRequest,
-                    addPaperRequest: addPaperRequest,
-                    onInkUndoAvailability: { canUndoInk = $0 },
-                    onInkError: { error = $0 },
-                    onPencilTap: { inkTool = inkTool == .eraser ? lastDrawingTool : .eraser },
-                    onDiscussion: openDiscussion,
-                    onSelection: { passageToDiscuss = inkEnabled ? nil : $0 },
-                    clearSelectionRequest: clearSelectionRequest,
-                    onSource: showSource,
-                    onRefresh: load,
-                    onImage: { requestedImage = $0 },
-                    onFile: { link in
-                        let file = RepositoryFile(name: link.name, id: link.path, compiledPDF: nil)
-                        if showWorkspaceFile?(file, link.page, link.line) != true { openedProjectFile = link }
-                    },
-                    pages: pages
-                )
-                .overlay(alignment: .bottom) {
-                    if let passageToDiscuss, !inkEnabled, selectedPassage == nil {
-                        discussionActions(for: passageToDiscuss)
-                            .padding(.bottom, 8)
-                    }
-                }
-                .overlay {
-                    if inkEnabled {
-                        ChatInkToolbar(
-                            tool: $inkTool, tip: $inkTip, size: $inkSize, color: $inkColor, opacity: $inkOpacity,
-                            fingerInk: $fingerInk, eraserMode: $eraserMode, eraserSize: $eraserSize,
-                            selectionMode: $selectionMode,
-                            canUndo: canUndoInk, onUndo: { undoInkRequest = UUID() }, paper: paperSettings
-                        )
-                    }
-                }
-                .overlay(alignment: .trailing) {
-                    if showingPages { ChatPageSidebar(pages: pages) }
-                }
-            } else if error == nil {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            if let error {
-                Text(error).foregroundStyle(.red).padding()
-                if conversation == nil || !loadedCapabilities && remote != nil {
-                    Button("Retry") { Task { await load() } }
-                }
-            }
-        }
-        .navigationTitle(conversation?.title ?? "Conversation")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                BoardAppearanceMenu()
-                Button("Page overview", systemImage: "rectangle.split.2x1") { showingPages.toggle() }
-                    .disabled(pages.count == 0)
-                    .accessibilityAddTraits(showingPages ? .isSelected : [])
-                Button("Export PDF", systemImage: "square.and.arrow.up") {
-                    Task { await exportChatPDF() }
-                }
-                .disabled(pages.count == 0 || exportingChat)
-                if canRename {
-                    Button("Rename chat", systemImage: "pencil.line") {
-                        titleDraft = conversation?.title ?? ""
-                        showingRename = true
-                    }
-                    .disabled(conversation == nil || renaming)
-                }
-                Button("Add paper", systemImage: "plus.rectangle") { addPaperRequest = UUID() }
-                    .disabled(conversation == nil)
-                if let linkedPDF {
-                    Button("Open linked PDF", systemImage: "doc.richtext") { openedLinkedPDF = linkedPDF }
-                        .accessibilityHint(linkedPDF.name)
-                }
-                if !inkRevisions.isEmpty {
-                    Menu("Previous markup", systemImage: "clock.arrow.circlepath") {
-                        ForEach(legacyInkMessages, id: \.revisionId) { message in
-                            Button(String(message.source.prefix(65))) { openLegacyInk(message) }
-                        }
-                    }
-                }
-                Toggle(isOn: $inkEnabled) {
-                    Label("Draw", systemImage: "pencil.tip")
-                }
-                .toggleStyle(.button)
-                .accessibilityIdentifier("chat-ink-mode")
-                .disabled(conversation == nil)
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
-            composer
-        }
-        .task { await load() }
-        .onDisappear { dictation.stop() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background { dictation.stop() }
-        }
-        .task(id: attempt) {
-            if let pending, let remote { await submit(pending, on: remote) }
-        }
-        .task(id: followRequest) {
-            if let request = followRequest, let remote { await follow(request, on: remote) }
-        }
-        .task(id: selectedPassage) {
-            if let selectedPassage { await startDiscussion(selectedPassage) }
-        }
-        .task(id: focusRequest) { await fetchArchivedSource() }
-        .task(id: selectedPhoto) { await importScreenshot() }
-        .task(id: selectedFile) { await importFile() }
-        .photosPicker(isPresented: $pickingPhoto, selection: $selectedPhoto, matching: .images)
-        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.image, .pdf, .plainText, .sourceCode, .json]) { result in
-            switch result {
-            case .success(let url): selectedFile = url
-            case .failure(let error): self.error = error.localizedDescription
-            }
-        }
-        .task(id: requestedImage) { await openScreenshot() }
-        .onChange(of: inkEnabled) { _, enabled in
-            if enabled {
-                composerFocused = false
-                clearPassageSelection()
-            }
-        }
-        .onChange(of: inkTool) { previous, tool in
-            if tool == .eraser, previous != .eraser, lastDrawingTool != previous {
-                lastDrawingTool = previous
-            }
-        }
-        .onChange(of: conversation?.messages, initial: true) { _, _ in updateInkRevisions() }
-        .onChange(of: archivedMessage) { _, _ in updateInkRevisions() }
-        .sheet(item: $activeInk) { ink in
-            InkEditor(document: ink.document) { edited in
-                try inkNotebook.save(edited, for: ink.message)
-                inkRevisions.insert(ink.message.revisionId)
-            }
-        }
-        .sheet(item: $openedScreenshot) { image in
-            ScreenshotSheet(image: image.preview)
-        }
-        .sheet(item: $exportedChat) { file in
-            ProjectActivitySheet(file: file.url)
-        }
-        .sheet(isPresented: $showingRunControls) {
-            if let conversation, let remote {
-                RunControlsView(conversation: conversation, onAnswer: { id, answers in
-                    try await remote.host.respond(to: id, project: remote.projectID, chat: chatID, answers: answers)
-                    conversationRefreshAfterDecision(id)
-                }, onDecline: { id in
-                    try await remote.host.decline(id, project: remote.projectID, chat: chatID)
-                    conversationRefreshAfterDecision(id)
-                })
-            }
-        }
-        .alert("Rename chat", isPresented: $showingRename) {
-            TextField("Chat title", text: $titleDraft)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { Task { await renameChat() } }
-                .disabled(validTitle == nil || validTitle == conversation?.title)
-        } message: {
-            Text("Enter a title of up to 120 characters.")
-        }
+        conversationWithSheets
         .navigationDestination(item: $destination) { route in
             switch route {
             case .discussion(let id):
@@ -1213,6 +1179,285 @@ struct ConversationView: View {
                 }
             }
         }
+    }
+
+    private var conversationWithSheets: some View {
+        interactiveTimeline
+        .sheet(item: $activeInk) { ink in
+            InkEditor(document: ink.document) { edited in
+                try inkNotebook.save(edited, for: ink.message)
+                inkRevisions.insert(ink.message.revisionId)
+            }
+        }
+        .sheet(item: $openedScreenshot) { image in
+            ScreenshotSheet(image: image.preview)
+        }
+        .sheet(item: $exportedChat) { file in
+            ProjectActivitySheet(file: file.url)
+        }
+        .sheet(isPresented: $showingRunControls) {
+            if let conversation, let remote {
+                RunControlsView(conversation: conversation, onAnswer: { id, answers in
+                    try await remote.host.respond(to: id, project: remote.projectID, chat: chatID, answers: answers)
+                    conversationRefreshAfterDecision(id)
+                }, onDecline: { id in
+                    try await remote.host.decline(id, project: remote.projectID, chat: chatID)
+                    conversationRefreshAfterDecision(id)
+                })
+            }
+        }
+        .alert("Rename chat", isPresented: $showingRename) {
+            TextField("Chat title", text: $titleDraft)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { Task { await renameChat() } }
+                .disabled(validTitle == nil || validTitle == conversation?.title)
+        } message: {
+            Text("Enter a title of up to 120 characters.")
+        }
+    }
+
+    private var interactiveTimeline: some View {
+        timelineContent
+        .navigationTitle(conversation?.title ?? "Conversation")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { conversationToolbar }
+        .safeAreaInset(edge: .bottom) {
+            composer
+        }
+        .task { await load() }
+        .task(id: inkRefresh) { await refreshInkPDF() }
+        .onChange(of: conversation?.messages) {
+            if nextActiveRun == nil { inkRefresh = UUID() }
+        }
+        .onChange(of: run?.status) {
+            if nextActiveRun == nil { inkRefresh = UUID() }
+        }
+        .onChange(of: canShareInk) { if canShareInk { inkRefresh = UUID() } }
+        .onChange(of: deletedChats) {
+            conversation?.discussions?.removeAll { deletedChats.contains($0.id) }
+            if case .discussion(let id) = destination, deletedChats.contains(id) { destination = nil }
+        }
+        .onDisappear { dictation.stop() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { dictation.stop() }
+            if phase == .active, canShareInk { inkRefresh = UUID() }
+        }
+        .task(id: attempt) {
+            if let pending, let remote { await submit(pending, on: remote) }
+        }
+        .task(id: followRequest) {
+            if let request = followRequest, let remote { await follow(request, on: remote) }
+        }
+        .task(id: selectedPassage) {
+            if let selectedPassage { await startDiscussion(selectedPassage) }
+        }
+        .task(id: focusRequest) { await fetchArchivedSource() }
+        .task(id: selectedPhoto) { await importScreenshot() }
+        .task(id: selectedFile) { await importFile() }
+        .photosPicker(isPresented: $pickingPhoto, selection: $selectedPhoto, matching: .images)
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.image, .pdf, .plainText, .sourceCode, .json]) { result in
+            switch result {
+            case .success(let url): selectedFile = url
+            case .failure(let error): self.error = error.localizedDescription
+            }
+        }
+        .task(id: requestedImage) { await openScreenshot() }
+        .onChange(of: inkEnabled) { _, enabled in
+            if enabled {
+                composerFocused = false
+                clearPassageSelection()
+            }
+        }
+        .onChange(of: inkTool) { previous, tool in
+            if tool == .eraser, previous != .eraser, lastDrawingTool != previous {
+                lastDrawingTool = previous
+            }
+        }
+        .onChange(of: conversation?.messages, initial: true) { _, _ in updateInkRevisions() }
+        .onChange(of: archivedMessage) { _, _ in updateInkRevisions() }
+    }
+
+    private var timelineContent: some View {
+        VStack(spacing: 0) {
+            if let conversation {
+                ChatTimeline(
+                    snapshot: .init(
+                        messages: conversation.messages,
+                        discussions: conversation.discussions ?? [],
+                        canDiscuss: canDiscuss,
+                        canOpenFiles: canOpenProjectFiles,
+                        source: conversation.source,
+                        focus: focusSelection,
+                        focusRequest: focusRequest,
+                        answerFocus: answerFocus,
+                        archivedMessage: archivedMessage,
+                        activeMessageIDs: conversation.runs.filter { !$0.status.isFinished }.map(\.id),
+                        legacyReplySpacingIDs: legacyReplySpacing.flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? [],
+                        latexTypography: savedTypography == "latex"
+                    ),
+                    inkStore: conversationInkStore,
+                    paper: paperStyle,
+                    inkEnabled: inkEnabled,
+                    inkStyle: ChatInkStyle(tool: inkTool, tip: inkTip, size: inkSize, color: inkColor,
+                                           opacity: inkOpacity, eraserMode: eraserMode, eraserSize: eraserSize,
+                                           selectionMode: selectionMode),
+                    fingerInk: fingerInk,
+                    undoInkRequest: undoInkRequest,
+                    addPaperRequest: addPaperRequest,
+                    onInkUndoAvailability: { canUndoInk = $0 },
+                    onInkError: { error = $0 },
+                    onInkSaved: { inkRefresh = UUID() },
+                    onAskAboutInk: canShareInk ? { bounds in Task { await attachInkPage(selection: bounds) } } : nil,
+                    onPencilTap: { inkTool = inkTool == .eraser ? lastDrawingTool : .eraser },
+                    onDiscussion: openDiscussion,
+                    onSelection: { passageToDiscuss = inkEnabled ? nil : $0 },
+                    clearSelectionRequest: clearSelectionRequest,
+                    onSource: showSource,
+                    onRefresh: load,
+                    onImage: { requestedImage = $0 },
+                    onFile: openFile,
+                    pages: pages
+                )
+                .overlay(alignment: .bottom) {
+                    if let passageToDiscuss, !inkEnabled, selectedPassage == nil {
+                        discussionActions(for: passageToDiscuss)
+                            .padding(.bottom, 8)
+                    }
+                }
+                .overlay {
+                    if inkEnabled {
+                        ChatInkToolbar(
+                            tool: $inkTool, tip: $inkTip, size: $inkSize, color: $inkColor, opacity: $inkOpacity,
+                            fingerInk: $fingerInk, eraserMode: $eraserMode, eraserSize: $eraserSize,
+                            selectionMode: $selectionMode,
+                            canUndo: canUndoInk, onUndo: { undoInkRequest = UUID() }, paper: paperSettings
+                        )
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if showingPages { ChatPageSidebar(pages: pages) }
+                }
+            } else if error == nil {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if let error {
+                Text(error).foregroundStyle(.red).padding()
+                if conversation == nil || !loadedCapabilities && remote != nil {
+                    Button("Retry") { Task { await load() } }
+                }
+            }
+        }
+    }
+
+    @ToolbarContentBuilder private var conversationToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            BoardAppearanceMenu()
+            Button("Page overview", systemImage: "rectangle.split.2x1") { showingPages.toggle() }
+                .disabled(pages.count == 0)
+                .accessibilityAddTraits(showingPages ? .isSelected : [])
+            Button("Export PDF", systemImage: "square.and.arrow.up") {
+                Task { await exportChatPDF() }
+            }
+            .disabled(pages.count == 0 || exportingChat)
+            if canRename {
+                Button("Rename chat", systemImage: "pencil.line") {
+                    titleDraft = conversation?.title ?? ""
+                    showingRename = true
+                }
+                .disabled(conversation == nil || renaming)
+            }
+            if canShareInk {
+                Button("Ask about this page", systemImage: "text.bubble") { Task { await attachInkPage() } }
+                    .disabled(pages.count == 0 || publishingInk || screenshot != nil || pending != nil)
+            }
+            Button("Add paper", systemImage: "plus.rectangle") { addPaperRequest = UUID() }
+                .disabled(conversation == nil)
+            if let files = conversation?.files, !files.isEmpty {
+                Menu("Linked files", systemImage: "link") {
+                    ForEach(files) { file in
+                        if let link = file.link {
+                            Button(fileTitle(link), systemImage: "doc") { openFile(link) }
+                        }
+                    }
+                }
+            }
+            if let linkedPDF {
+                Button("Open linked PDF", systemImage: "doc.richtext") { openedLinkedPDF = linkedPDF }
+                    .accessibilityHint(linkedPDF.name)
+            }
+            if !inkRevisions.isEmpty {
+                Menu("Previous markup", systemImage: "clock.arrow.circlepath") {
+                    ForEach(legacyInkMessages, id: \.revisionId) { message in
+                        Button(String(message.source.prefix(65))) { openLegacyInk(message) }
+                    }
+                }
+            }
+            Toggle(isOn: $inkEnabled) {
+                Label("Draw", systemImage: "pencil.tip")
+            }
+            .toggleStyle(.button)
+            .accessibilityIdentifier("chat-ink-mode")
+            .disabled(conversation == nil)
+        }
+    }
+
+    private func attachInkPage(selection: CGRect? = nil) async {
+        guard let remote, let conversation, let page = pages.page, !publishingInk,
+              screenshot == nil, pending == nil else { return }
+        let reference = selection.flatMap { page.inkReference(for: $0) }
+        let pageNumber = reference?.page ?? pages.current + 1
+        let refresh = inkRefresh
+        publishingInk = true
+        defer { publishingInk = false }
+        do {
+            let data = try await page.renderPDF(title: conversation.title)
+            let snapshot = try MarkupPDF(data: data).page(pageNumber)
+                .screenshot(with: .init(), context: "Page \(pageNumber) of the annotated chat", region: reference?.region)
+            let revision = try await remote.host.publishInkPDF(data, in: remote.projectID, chat: chatID)
+            self.conversation?.inkPDFRevision = revision
+            publishedInkRefresh = refresh
+            guard screenshot == nil, pending == nil else { return }
+            draftInkPage = BridgeInkPage(revision: revision, page: pageNumber)
+            inkScreenshotID = snapshot.id
+            screenshot = snapshot
+            composerFocused = true
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func refreshInkPDF() async {
+        do {
+            try await Task.sleep(for: .milliseconds(1800))
+            guard let remote, let conversation, let page = pages.page, canShareInk, !publishingInk,
+                  conversationInkStore.hasSavedDrawing, publishedInkRefresh != inkRefresh,
+                  nextActiveRun == nil else { return }
+            let refresh = inkRefresh
+            publishingInk = true
+            defer {
+                publishingInk = false
+                if !Task.isCancelled && refresh != inkRefresh { inkRefresh = UUID() }
+            }
+            let data = try await page.renderPDF(title: conversation.title)
+            try Task.checkCancellation()
+            guard refresh == inkRefresh else { return }
+            let revision = try await remote.host.publishInkPDF(data, in: remote.projectID, chat: chatID)
+            self.conversation?.inkPDFRevision = revision
+            publishedInkRefresh = refresh
+        } catch {
+            // The next saved edit or completed reply retries the update.
+        }
+    }
+
+    private func fileTitle(_ link: ProjectFileLink) -> String {
+        if let page = link.page { return "\(link.name), page \(page)" }
+        if let line = link.line { return "\(link.name), line \(line)" }
+        return link.name
+    }
+
+    private func openFile(_ link: ProjectFileLink) {
+        let file = RepositoryFile(name: link.name, id: link.path, compiledPDF: nil)
+        if showWorkspaceFile?(file, link.page, link.line) != true { openedProjectFile = link }
     }
 
     private func exportChatPDF() async {
@@ -1261,7 +1506,7 @@ struct ConversationView: View {
                         ? BridgeDiscussion(id: discussion.id, title: renamed.title, source: discussion.source) : discussion
                 }
                 onRename?(renamed)
-            }, onActivity: onActivity)
+            }, onActivity: onActivity, deletedChats: deletedChats)
         } else if let sample {
             ConversationView(sample: sample, chatID: id, focus: focus, revealInParent: revealInParent)
         }
@@ -1272,12 +1517,26 @@ struct ConversationView: View {
         focusRequest = UUID()
     }
 
+    private func open(_ route: Destination) {
+        guard let pushConversation else {
+            destination = route
+            return
+        }
+        switch route {
+        case .discussion(let id):
+            pushConversation(ConversationRoute(chatID: id, view: AnyView(chat(id, revealInParent: focus))))
+        case .source(let anchor):
+            pushConversation(ConversationRoute(chatID: anchor.conversationId,
+                                               view: AnyView(chat(anchor.conversationId, focus: anchor))))
+        }
+    }
+
     private func showSource(_ anchor: BridgeAnchor) {
         if let revealInParent {
             revealInParent(anchor)
             dismiss()
         } else {
-            destination = .source(anchor)
+            open(.source(anchor))
         }
     }
 
@@ -1738,6 +1997,7 @@ struct ConversationView: View {
                 canOpenProjectFiles = features.contains("projectFiles")
                 canRename = features.contains("renameChat")
                 canAttach = features.contains("images")
+                canShareInk = canAttach && features.contains("chatInkPDF")
                 canSelectModel = features.contains("runModelSettings")
                 canStream = features.contains("runEvents")
                 if features.contains("projectWriteRuns") {
@@ -1793,6 +2053,7 @@ struct ConversationView: View {
         let source = preparedSource
         guard canSubmitDraft, !canSelectModel || activeModel != nil, !queueNext || canQueue,
               queueNext || run?.status.isFinished != false else { return }
+        composerFocused = false
         if let sample {
             do {
                 conversation = try sample.reply(to: draft, in: chatID)
@@ -1803,11 +2064,11 @@ struct ConversationView: View {
             return
         }
         submittedDraft = draft
-        composerFocused = false
         let model = canSelectModel ? activeModel : nil
         let effort = selectedEffort.flatMap { model?.efforts.contains($0) == true ? $0 : nil }
         pending = BridgePrompt(source: source, imageJPEG: screenshot?.jpeg, projectWrite: canWrite && preferredMode == .agent,
-                               model: model?.id, effort: effort, queueNext: queueNext ? true : nil)
+                               model: model?.id, effort: effort, queueNext: queueNext ? true : nil,
+                               inkPage: screenshot?.id == inkScreenshotID ? draftInkPage : nil)
         draft = ""
         if !queueNext { run = nil }
         beginAttempt()
@@ -1877,7 +2138,7 @@ struct ConversationView: View {
 
     private func openDiscussion(_ id: String) {
         clearPassageSelection()
-        destination = .discussion(id)
+        open(.discussion(id))
     }
 
     private func clearPassageSelection() {
@@ -1904,7 +2165,7 @@ struct ConversationView: View {
                 conversation?.discussions = children
             }
             error = nil
-            destination = .discussion(child.id)
+            open(.discussion(child.id))
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }

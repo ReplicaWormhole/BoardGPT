@@ -113,8 +113,16 @@ final class PDFReaderSurface: PDFView {
 
 struct PDFPagePicker: View {
     @Environment(\.dismiss) private var dismiss
+    private enum PageAction: String, Identifiable {
+        case extract, reorder
+
+        var id: Self { self }
+    }
+
     let document: PDFDocument
+    let arrange: (Bool) -> PDFPageArrangement
     let choose: (Int) -> Void
+    @State private var pageAction: PageAction?
 
     var body: some View {
         NavigationStack {
@@ -138,8 +146,106 @@ struct PDFPagePicker: View {
                 .padding()
             }
             .navigationTitle("Pages")
-            .toolbar { Button("Done") { dismiss() } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Menu("Page actions", systemImage: "ellipsis.circle") {
+                        Button("Extract pages") { pageAction = .extract }
+                        Button("Reorder pages") { pageAction = .reorder }
+                    }
+                }
+            }
+            .navigationDestination(item: $pageAction) { action in arrange(action == .reorder) }
         }
+    }
+}
+
+struct PDFPageArrangement: View {
+    let pageCount: Int
+    let reorder: Bool
+    let name: String
+    let export: ([Int]) throws -> Data
+    let saveToProject: (([Int], String) async throws -> Void)?
+
+    @State private var order: [Int] = []
+    @State private var selected: Set<Int> = []
+    @State private var output: AnnotatedPDFExport?
+    @State private var exporting = false
+    @State private var saving = false
+    @State private var notice: String?
+
+    private var title: String { reorder ? "Reorder pages" : "Extract pages" }
+    private var pages: [Int] { reorder ? order : order.filter { selected.contains($0) } }
+    private var filename: String {
+        (name as NSString).deletingPathExtension + (reorder ? " reordered" : " extracted")
+    }
+
+    var body: some View {
+        List {
+            Section(reorder ? "Output order" : "Pages to include") {
+                ForEach(order, id: \.self) { number in
+                    if reorder {
+                        Text("Page \(number)")
+                            .accessibilityAction(named: Text("Move up")) { move(number, by: -1) }
+                            .accessibilityAction(named: Text("Move down")) { move(number, by: 1) }
+                    } else {
+                        Toggle("Page \(number)", isOn: Binding(
+                            get: { selected.contains(number) },
+                            set: { enabled in
+                                if enabled { selected.insert(number) } else { selected.remove(number) }
+                            }
+                        ))
+                    }
+                }
+                .onMove(perform: reorder ? { order.move(fromOffsets: $0, toOffset: $1) } : nil)
+            }
+            if !reorder && !pages.isEmpty {
+                Section("Output order") {
+                    ForEach(pages, id: \.self) { Text("Page \($0)") }
+                }
+            }
+        }
+        .navigationTitle(title)
+        .toolbar {
+            if reorder { EditButton() }
+            Menu("Save copy", systemImage: "square.and.arrow.up") {
+                Button("Export PDF") {
+                    do {
+                        output = try AnnotatedPDFExport(data: export(pages))
+                        exporting = true
+                    } catch { notice = error.localizedDescription }
+                }
+                if saveToProject != nil {
+                    Button("Save to project") { saving = true }
+                }
+            }
+            .disabled(pages.isEmpty)
+        }
+        .task { if order.isEmpty { order = Array(1...pageCount) } }
+        .fileExporter(isPresented: $exporting, document: output, contentType: .pdf, defaultFilename: filename) { result in
+            output = nil
+            if case .failure(let error) = result { notice = error.localizedDescription }
+        }
+        .sheet(isPresented: $saving) {
+            if let saveToProject {
+                SaveProjectPDFSheet(path: filename + ".pdf") { path in
+                    try await saveToProject(pages, path)
+                    notice = "Saved to \(path)"
+                }
+            }
+        }
+        .alert("PDF copy", isPresented: Binding(
+            get: { notice != nil }, set: { if !$0 { notice = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(notice ?? "")
+        }
+    }
+
+    private func move(_ number: Int, by offset: Int) {
+        guard let index = order.firstIndex(of: number), order.indices.contains(index + offset) else { return }
+        order.swapAt(index, index + offset)
     }
 }
 

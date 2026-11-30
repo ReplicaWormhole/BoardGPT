@@ -2,11 +2,11 @@
 
 ## Next priorities
 
-1. [ ] Give the iPad app a visual polish pass. Refine typography, color, spacing, icon styling, and the appearance of the grid, sidebars, and toolbars so the workspace, chat, and reader feel cohesive. Review the result in light and dark mode, in portrait and landscape.
-2. [ ] Expand file discussions into a two-way workflow. From a file, start a discussion or add the file to an existing chat. Show each linked file as a tappable item in the chat, with its name and optional page, line, or selected excerpt. Reopen the source from the chat and return to the same conversation. Reuse the existing linked-PDF flow and extend it to supported text files such as Markdown, LaTeX, and code. Keep the file reference with the chat across relaunches.
-3. [ ] Add deletion to long-press menus in the workspace sidebar. Long-press a chat for **Delete chat**, a nested discussion for **Delete discussion**, or a project in the sidebar's project picker for **Delete project**. Confirm what happens to the selected item and any chats, replies, or discussions it contains before proceeding. Deleting a nested discussion keeps its parent and siblings available. Keep the underlying Linux folder and files when deleting a linked project from BoardGPT. Refresh the sidebar, search, and Recent answers after deletion.
-4. [ ] Give agents access to handwritten chat context. Reuse the chat PDF renderer to capture the text and Pencil ink together. Keep a reference in the conversation metadata to the latest versioned PDF on the paired ResOS host. Refresh it automatically after new messages, completed replies, or saved drawing changes. Group rapid updates in the background and refresh pending changes before an agent uses them. Let users ask about the current page or selected ink directly from the canvas, with a preview of the included context. Pass the relevant pages or regions in a form that preserves the drawings, and record the exact revision used by the run. Keep Pencil ink editable on the iPad and scope access to the current project and chat. Verify that the agent can explain a handwritten derivation without a manual screenshot and that later edits leave earlier runs linked to the version they saw.
-5. [ ] Let users zoom the chat canvas out below its fitted page view. Scale the chat and Pencil ink together, and provide writable space beside and below the conversation so the canvas extends beyond the A4-style page view. Keep existing strokes aligned when zooming, panning, and reopening the chat. Include ink written outside the original page bounds in PDF exports and agent context.
+1. [ ] Give the iPad app a visual polish pass. Deferred for a separate design discussion. Refine typography, color, spacing, icon styling, and the appearance of the grid, sidebars, and toolbars so the workspace, chat, and reader feel cohesive. Review the result in light and dark mode, in portrait and landscape.
+2. [x] Expand file discussions into a two-way workflow. From a file, start a discussion or add the file to an existing chat. Show each linked file as a tappable item in the chat, with its name and optional page, line, or selected excerpt. Reopen the source from the chat and return to the same conversation. Reuse the existing linked-PDF flow and extend it to supported text files such as Markdown, LaTeX, and code. Keep the file reference with the chat across relaunches.
+3. [x] Add deletion to long-press menus in the workspace sidebar. Long-press a chat for **Delete chat**, a nested discussion for **Delete discussion**, or a project in the sidebar's project picker for **Delete project**. Confirm what happens to the selected item and any chats, replies, or discussions it contains before proceeding. Deleting a nested discussion keeps its parent and siblings available. Keep the underlying Linux folder and files when deleting a linked project from BoardGPT. Refresh the sidebar, search, and Recent answers after deletion.
+4. [x] Give agents access to handwritten chat context. Reuse the chat PDF renderer to capture the text and Pencil ink together. Keep a reference in the conversation metadata to the latest versioned PDF on the paired ResOS host. Refresh it automatically after new messages, completed replies, or saved drawing changes. Group rapid updates in the background and refresh pending changes before an agent uses them. Let users ask about the current page or selected ink directly from the canvas, with a preview of the included context. Pass the relevant pages or regions in a form that preserves the drawings, and record the exact revision used by the run. Keep Pencil ink editable on the iPad and scope access to the current project and chat. Verify that the agent can explain a handwritten derivation without a manual screenshot and that later edits leave earlier runs linked to the version they saw.
+5. [x] Let users zoom the chat canvas out below its fitted page view. Scale the chat and Pencil ink together, and provide writable space beside and below the conversation so the canvas extends beyond the A4-style page view. Keep existing strokes aligned when zooming, panning, and reopening the chat. Include ink written outside the original page bounds in PDF exports and agent context.
 
 ## Chat and iPad verification
 
@@ -17,6 +17,7 @@
 - [x] List available models by name and send the selected model ID explicitly.
 - [x] Verify that tool options align with the toolbar when docked at each edge on a physical iPad.
 - [x] Install and launch BoardGPT build `f932f2f` on the physical iPad.
+- [x] Install and launch the functional backlog build on the physical iPad with ResOS `7146e30` deployed.
 - [ ] Verify live activity on a physical, paired iPad.
 - [x] Use Latin Modern Roman for LaTeX-style chat prose and preserve the layout of previously annotated chats.
 - [x] Fix Markdown pipe-table rendering in chats and discussions. Use the round-robin example from the iPad screenshot to verify that headers and rows render as a table and LaTeX inside cells stays in the correct column.
@@ -31,7 +32,7 @@
 - [x] Add a PDF export action at the top right of the chat. Export the full chat, including visible ink annotations, and open the standard iPadOS share sheet for destinations such as Save to Files, AirDrop, and Mail when available.
 - [ ] On a paired iPad, verify chat renaming and run controls after installing the updated ResOS bridge.
 - [x] Verify pinch zoom and ink persistence across relaunch on the iPad simulator.
-- [ ] Resolve the simulator stall when opening a discussion and verify navigation back to its source.
+- [x] Resolve the simulator stall when opening a discussion. The simulator opened and reopened a discussion, sent a reply, started a nested discussion, and returned to its source.
 
 ## Project files and documents
 
@@ -47,11 +48,13 @@ See [Project files and documents](SPEC.md#project-files-and-documents) for the r
 - [x] Add explicit **Edit** and **Save** for text files. ResOS checks write permissions and the file revision, and BoardGPT preserves the draft if the Linux file changes.
 - [x] Let authorized users save an annotated PDF as a new project file.
 - [x] Define PDF page extraction and reordering.
-- [ ] Implement PDF page extraction and reordering from the page overview.
+- [x] Implement PDF page extraction and reordering from the page overview.
 - [x] Define project file rename and move.
-- [ ] Implement project file rename and move with permission and destination collision checks.
+- [x] Implement project file rename and move with permission and destination collision checks.
 - [x] Install and restart ResOS build `83dc62b` on the ThinkPad. The authenticated bridge now advertises downloads, chat renaming, and live run controls.
 - [x] Install and restart ResOS build `916e1c5` on the ThinkPad. The authenticated bridge returns recorded activity dates and sends HTTP 304 for an unchanged project PDF after validating its ETag.
+- [x] Deploy ResOS build `7146e30`. Verified file linking, PDF revisions, project file rename, chat deletion, and project unlink against a disposable project. A live agent answered a synthetic visual question and the run retained its PDF revision.
+- [ ] Verify chat and project deletion, file discussions, and handwriting questions from the physical iPad. Use disposable content for destructive checks.
 - [ ] Verify file downloads and project saves from the paired iPad.
 
 ## Longer-term storage and sync
