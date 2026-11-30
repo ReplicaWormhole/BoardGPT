@@ -11,7 +11,8 @@
   let focusedRequest = null;
   let focusedAnswerRequest = null;
   let choosingDiscussion = false;
-  let reportedSelection = null;
+  let menuAnchor = null;
+  let systemEditMenuVisible = false;
 
   function post(body) {
     window.webkit.messageHandlers.boardGPT.postMessage(body);
@@ -22,6 +23,7 @@
   function closeMenu() {
     menu.hidden = true;
     choosingDiscussion = false;
+    menuAnchor = null;
   }
 
   function button(label, action) {
@@ -33,14 +35,32 @@
     return control;
   }
 
-  function showMenu(rect, children) {
-    menu.replaceChildren(...children);
+  function positionMenu() {
+    const rect = menuAnchor?.getBoundingClientRect();
+    if (!rect || (!rect.width && !rect.height) || rect.bottom < 0 || rect.top > window.innerHeight) {
+      menu.hidden = true;
+      return;
+    }
     menu.hidden = false;
     menu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8)) + "px";
-    const roomBelow = window.innerHeight - rect.bottom;
-    menu.style.top = window.scrollY + (roomBelow >= menu.offsetHeight + 10
-      ? rect.bottom + 6
-      : Math.max(6, rect.top - menu.offsetHeight - 6)) + "px";
+    const above = rect.top - menu.offsetHeight - 6;
+    const below = rect.bottom + (systemEditMenuVisible ? 16 : 6);
+    const preferBelow = systemEditMenuVisible && menuAnchor instanceof Range && below + menu.offsetHeight < window.innerHeight;
+    menu.style.top = Math.max(6, Math.min(above >= 6 && !preferBelow ? above : below,
+      window.innerHeight - menu.offsetHeight - 6)) + "px";
+  }
+
+  window.setSystemEditMenuVisible = visible => {
+    systemEditMenuVisible = visible;
+    positionMenu();
+  };
+
+  window.hasTimelineSelectionMenu = () => menuAnchor instanceof Range && !menu.hidden;
+
+  function showMenu(anchor, children) {
+    menuAnchor = anchor;
+    menu.replaceChildren(...children);
+    positionMenu();
   }
 
   function sourceRange(source, anchor) {
@@ -129,7 +149,7 @@
           post({ discussionId: linked[0].discussion.id });
         } else {
           choosingDiscussion = true;
-          showMenu(mark.getBoundingClientRect(), linked.map(({ discussion }) =>
+          showMenu(mark, linked.map(({ discussion }) =>
             button(discussion.title, () => post({ discussionId: discussion.id }))));
         }
       };
@@ -165,45 +185,68 @@
     if (!archived && !snapshot.activeMessageIDs.includes(message.id)) entries.push({ message, rich });
   }
 
-  function reportSelection(selection) {
-    const key = selection ? JSON.stringify(selection) : null;
-    if (key === reportedSelection) return;
-    reportedSelection = key;
-    window.webkit.messageHandlers.boardGPT.postMessage({ selection });
-  }
-
   window.clearTimelineSelection = () => {
     window.getSelection()?.removeAllRanges();
-    reportSelection(null);
     closeMenu();
   };
 
-  function selectionChanged() {
-    if (choosingDiscussion) return;
-    const selection = window.getSelection();
-    if (!previous?.canDiscuss || !selection?.rangeCount || selection.isCollapsed) {
-      reportSelection(null);
-      return;
-    }
-    const range = selection.getRangeAt(0);
+  function discussionSelection(range) {
     for (const { message, rich } of entries) {
       const span = rich.selection(range);
       if (!span || !message.source.slice(span.start, span.end).trim()) continue;
       if (![span.start, span.end].every(offset => isCharacterBoundary(message.source, offset))) continue;
-      const rect = range.getBoundingClientRect();
-      if (!rect.width || !rect.height) break;
       const startByte = encoder.encode(message.source.slice(0, span.start)).length;
       const endByte = encoder.encode(message.source.slice(0, span.end)).length;
-      reportSelection({ messageId: message.id, revisionId: message.revisionId, startByte, endByte });
-      return;
+      return { messageId: message.id, revisionId: message.revisionId, startByte, endByte };
     }
-    reportSelection(null);
+    return null;
   }
 
-  function copySelection(event) {
+  function selectAll() {
+    const range = document.createRange();
+    range.selectNodeContents(timeline);
     const selection = window.getSelection();
-    if (!event.clipboardData || !selection?.rangeCount || selection.isCollapsed) return;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  function selectionChanged() {
+    if (choosingDiscussion) return;
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed) {
+      closeMenu();
+      return;
+    }
     const range = selection.getRangeAt(0);
+    const text = selectedSource(range);
+    if (!text.trim()) {
+      closeMenu();
+      return;
+    }
+    const actions = [];
+    if (previous?.canAddQuote) actions.push(button("Add to chat", () => post({ quote: text })));
+    actions.push(button("Copy", () => post({ copy: text })));
+    const passage = previous?.canDiscuss && discussionSelection(range);
+    if (passage) {
+      const overlapping = previous.discussions.filter(({ source }) => matchesRevision(source, {
+        id: passage.messageId, revisionId: passage.revisionId
+      }) && source.startByte < passage.endByte && passage.startByte < source.endByte);
+      const exact = overlapping.filter(({ source }) => source.startByte === passage.startByte && source.endByte === passage.endByte);
+      const matches = exact.length ? exact : overlapping;
+      if (!exact.length) actions.push(button("Ask in side chat", () => post({ startDiscussion: passage })));
+      if (matches.length) actions.push(button("Open discussion", () => {
+        if (matches.length === 1) post({ discussionId: matches[0].id });
+        else {
+          choosingDiscussion = true;
+          showMenu(range, matches.map(discussion => button(discussion.title, () => post({ discussionId: discussion.id }))));
+        }
+      }));
+    }
+    actions.push(button("Select All", selectAll));
+    showMenu(range, actions);
+  }
+
+  function selectedSource(range) {
     const selectedSources = [];
     for (const root of timeline.querySelectorAll(".chat-rich")) {
       const entry = copySources.get(root);
@@ -215,8 +258,15 @@
       if (!span || ![span.start, span.end].every(offset => isCharacterBoundary(entry.source, offset))) continue;
       selectedSources.push(entry.source.slice(span.start, span.end));
     }
-    if (!selectedSources.length) return;
-    event.clipboardData.setData("text/plain", selectedSources.join("\n\n"));
+    return selectedSources.join("\n\n");
+  }
+
+  function copySelection(event) {
+    const selection = window.getSelection();
+    if (!event.clipboardData || !selection?.rangeCount || selection.isCollapsed) return;
+    const text = selectedSource(selection.getRangeAt(0));
+    if (!text) return;
+    event.clipboardData.setData("text/plain", text);
     event.preventDefault();
   }
 
@@ -261,6 +311,7 @@
     magnification = zoom;
     fitPage();
     window.scrollTo(x, y);
+    positionMenu();
   };
 
   function messageBottom() {
@@ -354,6 +405,8 @@
 
   document.addEventListener("selectionchange", selectionChanged);
   document.addEventListener("copy", copySelection);
+  window.addEventListener("scroll", positionMenu, { passive: true });
+  window.addEventListener("resize", positionMenu);
   document.addEventListener("pointerdown", event => {
     if (choosingDiscussion && !menu.contains(event.target)) closeMenu();
   });

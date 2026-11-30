@@ -541,6 +541,41 @@ final class BoardGPTUITests: XCTestCase {
     }
 
     @MainActor
+    func testSelectedPassageCanBeQuotedInCurrentChat() {
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-ui-sample")
+        app.launch()
+        app.buttons["Open sample conversation"].tap()
+
+        let timeline = app.webViews.firstMatch
+        let passage = timeline.staticTexts.containing(
+            NSPredicate(format: "label BEGINSWITH %@", "Start by defining")
+        ).firstMatch
+        XCTAssertTrue(passage.waitForExistence(timeout: 8))
+        passage.press(forDuration: 1.2)
+
+        let addQuote = timeline.buttons["Add to chat"]
+        XCTAssertTrue(addQuote.waitForExistence(timeout: 8))
+        XCTAssertTrue(timeline.buttons["Copy"].exists)
+        XCTAssertTrue(timeline.buttons["Ask in side chat"].exists)
+        XCTAssertTrue(timeline.buttons["Select All"].exists)
+        XCTAssertLessThan(abs(addQuote.frame.midY - passage.frame.midY), 150)
+        keepScreenshot("Selection actions next to highlighted text")
+        addQuote.tap()
+
+        let quote = app.buttons["Quoted passage"]
+        XCTAssertTrue(quote.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Least squares"].exists)
+        XCTAssertFalse(timeline.buttons["View source"].exists)
+        let composer = app.descendants(matching: .any)["chat-composer"].firstMatch
+        composer.tap()
+        composer.typeText("Explain this step.")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(timeline.staticTexts["Explain this step."].waitForExistence(timeout: 8))
+        XCTAssertFalse(quote.exists)
+    }
+
+    @MainActor
     func testSamplePassageOpensAndReopensDiscussion() throws {
         let app = XCUIApplication()
         app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
@@ -553,7 +588,7 @@ final class BoardGPTUITests: XCTestCase {
         XCTAssertTrue(passage.waitForExistence(timeout: 8))
         passage.press(forDuration: 1.2)
 
-        let start = app.buttons["Start discussion"]
+        let start = app.webViews.buttons["Ask in side chat"]
         XCTAssertTrue(start.waitForExistence(timeout: 8))
         start.tap()
 
@@ -566,7 +601,7 @@ final class BoardGPTUITests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 8))
         saved.press(forDuration: 1.2)
-        let openSelection = app.buttons["Open discussion"]
+        let openSelection = app.webViews.buttons["Open discussion"]
         XCTAssertTrue(openSelection.waitForExistence(timeout: 8))
         openSelection.tap()
         XCTAssertTrue(viewSource.waitForExistence(timeout: 8))
@@ -686,7 +721,7 @@ final class BoardGPTUITests: XCTestCase {
 
         mode.tap()
         secondMessage.press(forDuration: 1.2)
-        let startDiscussion = app.buttons["Start discussion"]
+        let startDiscussion = app.webViews.buttons["Ask in side chat"]
         XCTAssertTrue(startDiscussion.waitForExistence(timeout: 8))
         startDiscussion.tap()
         let viewSource = app.webViews.buttons["View source"]
@@ -1057,7 +1092,7 @@ final class BoardGPTUITests: XCTestCase {
         XCTAssertTrue(anchor.waitForExistence(timeout: 45))
 
         anchor.press(forDuration: 1.2)
-        let start = app.buttons["Start discussion"]
+        let start = app.webViews.buttons["Ask in side chat"]
         XCTAssertTrue(start.waitForExistence(timeout: 8))
         start.tap()
         let viewSource = app.webViews.buttons["View source"]
@@ -1101,7 +1136,7 @@ final class BoardGPTUITests: XCTestCase {
         XCTAssertTrue(marked.waitForExistence(timeout: 12))
         marked.press(forDuration: 1.2)
 
-        let openSelection = app.buttons["Open discussion"]
+        let openSelection = app.webViews.buttons["Open discussion"]
         XCTAssertTrue(openSelection.waitForExistence(timeout: 8))
         openSelection.tap()
         XCTAssertTrue(app.webViews.buttons["View source"].waitForExistence(timeout: 12))

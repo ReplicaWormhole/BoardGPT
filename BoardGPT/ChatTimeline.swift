@@ -12,6 +12,7 @@ struct ChatTimeline: UIViewRepresentable {
         let messages: [BridgeMessage]
         let discussions: [BridgeDiscussion]
         let canDiscuss: Bool
+        let canAddQuote: Bool
         let canOpenFiles: Bool
         let source: BridgeAnchor?
         let focus: BridgeAnchor?
@@ -37,7 +38,8 @@ struct ChatTimeline: UIViewRepresentable {
     let onAskAboutInk: ((CGRect) -> Void)?
     let onPencilTap: () -> Void
     let onDiscussion: (String) -> Void
-    let onSelection: (BridgeSelection?) -> Void
+    let onStartDiscussion: (BridgeSelection) -> Void
+    let onQuote: (String) -> Void
     let clearSelectionRequest: UUID
     let onSource: (BridgeAnchor) -> Void
     let onRefresh: () async -> Void
@@ -57,6 +59,7 @@ struct ChatTimeline: UIViewRepresentable {
         configuration.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
@@ -83,7 +86,8 @@ struct ChatTimeline: UIViewRepresentable {
         page.configureDrawing(enabled: inkEnabled, style: inkStyle, fingerInk: fingerInk, undoRequest: undoInkRequest,
                               onPencilTap: onPencilTap)
         context.coordinator.onDiscussion = onDiscussion
-        context.coordinator.onSelection = onSelection
+        context.coordinator.onStartDiscussion = onStartDiscussion
+        context.coordinator.onQuote = onQuote
         context.coordinator.onSource = onSource
         context.coordinator.onRefresh = onRefresh
         context.coordinator.onImage = onImage
@@ -102,12 +106,13 @@ struct ChatTimeline: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         weak var page: ChatPage?
         var addPaperRequest: UUID?
         var snapshot: Snapshot?
         var onDiscussion: ((String) -> Void)?
-        var onSelection: ((BridgeSelection?) -> Void)?
+        var onStartDiscussion: ((BridgeSelection) -> Void)?
+        var onQuote: ((String) -> Void)?
         private var clearedSelectionRequest: UUID?
         var onSource: ((BridgeAnchor) -> Void)?
         var onRefresh: (() async -> Void)?
@@ -133,6 +138,27 @@ struct ChatTimeline: UIViewRepresentable {
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async
             -> WKNavigationActionPolicy {
             navigationAction.request.url?.isFileURL == true ? .allow : .cancel
+        }
+
+        func webView(_ webView: WKWebView, willPresentEditMenuWithAnimator animator: any UIEditMenuInteractionAnimating) {
+            webView.evaluateJavaScript("window.setSystemEditMenuVisible(true)")
+            animator.addCompletion { [weak webView] in
+                webView?.evaluateJavaScript("window.hasTimelineSelectionMenu()") { [weak webView] result, _ in
+                    guard result as? Bool == true, let webView else { return }
+                    Self.dismissEditMenus(in: webView.scrollView)
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, willDismissEditMenuWithAnimator animator: any UIEditMenuInteractionAnimating) {
+            animator.addCompletion { [weak webView] in
+                webView?.evaluateJavaScript("window.setSystemEditMenuVisible(false)")
+            }
+        }
+
+        private static func dismissEditMenus(in view: UIView) {
+            for case let interaction as UIEditMenuInteraction in view.interactions { interaction.dismissMenu() }
+            for child in view.subviews { dismissEditMenus(in: child) }
         }
 
         func render(in view: WKWebView) {
@@ -169,20 +195,22 @@ struct ChatTimeline: UIViewRepresentable {
                 onImage?(id)
             } else if snapshot.canOpenFiles, let target = body["projectFile"] as? String, let link = ProjectFileLink(target) {
                 onFile?(link)
+            } else if let text = body["copy"] as? String, !text.isEmpty {
+                UIPasteboard.general.string = text
+            } else if snapshot.canAddQuote, let quote = body["quote"] as? String, !quote.isEmpty {
+                onQuote?(quote)
             } else if !snapshot.canDiscuss {
                 return
             } else if body["viewSource"] as? Bool == true, let source = snapshot.source {
                 onSource?(source)
             } else if let id = body["discussionId"] as? String, snapshot.discussions.contains(where: { $0.id == id }) {
                 onDiscussion?(id)
-            } else if body["selection"] is NSNull {
-                onSelection?(nil)
-            } else if let selection = body["selection"],
+            } else if let selection = body["startDiscussion"],
                       JSONSerialization.isValidJSONObject(selection),
                       let data = try? JSONSerialization.data(withJSONObject: selection),
                       let range = try? JSONDecoder().decode(BridgeSelection.self, from: data),
                       snapshot.messages.contains(where: { $0.id == range.messageId && $0.revisionId == range.revisionId }) {
-                onSelection?(range)
+                onStartDiscussion?(range)
             }
         }
     }

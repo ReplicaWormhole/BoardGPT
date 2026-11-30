@@ -36,12 +36,12 @@
   mark { background: light-dark(#e0edff, #344c64); color: inherit; text-decoration: underline; text-underline-offset: 3px; }
   mark[data-focus] { background: light-dark(#ffe99d, #675623); }
   [hidden] { display: none !important; }
-  aside { position: absolute; z-index: 1; display: grid; gap: 4px; padding: 5px; box-sizing: border-box; max-width: calc(100% - 16px); background: Canvas; border: 1px solid GrayText; border-radius: 10px; }
+  aside { position: fixed; z-index: 1; display: flex; flex-wrap: wrap; user-select: none; gap: 4px; padding: 5px; box-sizing: border-box; max-width: calc(100% - 16px); background: Canvas; border: 1px solid GrayText; border-radius: 10px; }
   button { border: 0; border-radius: 7px; background: light-dark(#234261, #c8e0fa); color: light-dark(white, #142a42); padding: 7px 11px; min-height: 44px; font: 15px system-ui; }
   .message-action { margin: 6px 8px 0 0; background: light-dark(#edf2f7, #26394d); color: CanvasText; }
 </style>
 <div id="paper"><main aria-label="Conversation messages"></main></div>
-<aside aria-label="Discussion actions" hidden></aside>
+<aside aria-label="Selection actions" hidden></aside>
 <script src="rich-text.js"></script>
 <script src="chat-timeline.js"></script>
 </html>

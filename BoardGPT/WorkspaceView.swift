@@ -1007,7 +1007,8 @@ struct ConversationView: View {
     @State private var selectedModel: String?
     @State private var selectedEffort: String?
     @State private var destination: Destination?
-    @State private var passageToDiscuss: BridgeSelection?
+    @State private var quotedPassage: String?
+    @State private var reviewingQuote = false
     @State private var selectedPassage: BridgeSelection?
     @State private var clearSelectionRequest = UUID()
     @State private var focusSelection: BridgeAnchor?
@@ -1282,6 +1283,7 @@ struct ConversationView: View {
                         messages: conversation.messages,
                         discussions: conversation.discussions ?? [],
                         canDiscuss: canDiscuss,
+                        canAddQuote: pending == nil,
                         canOpenFiles: canOpenProjectFiles,
                         source: conversation.source,
                         focus: focusSelection,
@@ -1307,7 +1309,10 @@ struct ConversationView: View {
                     onAskAboutInk: canShareInk ? { bounds in Task { await attachInkPage(selection: bounds) } } : nil,
                     onPencilTap: { inkTool = inkTool == .eraser ? lastDrawingTool : .eraser },
                     onDiscussion: openDiscussion,
-                    onSelection: { passageToDiscuss = inkEnabled ? nil : $0 },
+                    onStartDiscussion: { selection in
+                        if !inkEnabled, selectedPassage == nil { selectedPassage = selection }
+                    },
+                    onQuote: addQuote,
                     clearSelectionRequest: clearSelectionRequest,
                     onSource: showSource,
                     onRefresh: load,
@@ -1315,12 +1320,6 @@ struct ConversationView: View {
                     onFile: openFile,
                     pages: pages
                 )
-                .overlay(alignment: .bottom) {
-                    if let passageToDiscuss, !inkEnabled, selectedPassage == nil {
-                        discussionActions(for: passageToDiscuss)
-                            .padding(.bottom, 8)
-                    }
-                }
                 .overlay {
                     if inkEnabled {
                         ChatInkToolbar(
@@ -1670,7 +1669,7 @@ struct ConversationView: View {
                     .font(.caption)
             }
             VStack(alignment: .leading, spacing: 10) {
-                if screenshot != nil || document != nil {
+                if screenshot != nil || document != nil || quotedPassage != nil {
                     ScrollView(.horizontal) {
                         HStack(spacing: 8) {
                             if let screenshot {
@@ -1678,6 +1677,12 @@ struct ConversationView: View {
                                     Image(uiImage: screenshot.preview)
                                         .resizable().scaledToFit().frame(width: 36, height: 30)
                                         .accessibilityLabel("Screenshot preview")
+                                }
+                            }
+                            if quotedPassage != nil {
+                                attachmentChip("Quoted passage", preview: { reviewingQuote = true },
+                                               remove: { quotedPassage = nil }) {
+                                    Image(systemName: "quote.opening")
                                 }
                             }
                             if let document {
@@ -1780,7 +1785,7 @@ struct ConversationView: View {
                         Menu {
                             if run?.canSteer == true {
                                 Button("Steer active turn", systemImage: "bolt") { Task { await steer() } }
-                                    .disabled(screenshot != nil || document != nil || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    .disabled(screenshot != nil || document != nil || quotedPassage != nil || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
                             if canQueue {
                                 Button("Queue follow-up", systemImage: "text.badge.plus") { send(queueNext: true) }
@@ -1816,19 +1821,24 @@ struct ConversationView: View {
         .frame(maxWidth: 720)
         .frame(maxWidth: .infinity)
         .sheet(isPresented: $reviewingDocument) {
-            if let document {
-                NavigationStack {
-                    ScrollView {
-                        Text(verbatim: document.text)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
-                    }
-                    .navigationTitle(document.name)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("Done") { reviewingDocument = false } }
-                }
+            if let document { attachmentPreview(title: document.name, text: document.text) }
+        }
+        .sheet(isPresented: $reviewingQuote) {
+            if let quotedPassage { attachmentPreview(title: "Quoted passage", text: quotedPassage) }
+        }
+    }
+
+    private func attachmentPreview(title: String, text: String) -> some View {
+        NavigationStack {
+            ScrollView {
+                Text(verbatim: text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
             }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { reviewingDocument = false; reviewingQuote = false } }
         }
     }
 
@@ -1929,9 +1939,12 @@ struct ConversationView: View {
 
     private var preparedSource: String {
         let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : draft
-        let context = [screenshot?.context, document?.context].compactMap { $0 }
+        let quote = quotedPassage.map { source in
+            source.components(separatedBy: .newlines).map { "> " + $0 }.joined(separator: "\n")
+        }
+        let context = [quote, screenshot?.context, document?.context].compactMap { $0 }
         var question = message
-        if question.isEmpty && (screenshot != nil || document != nil) {
+        if question.isEmpty && (screenshot != nil || document != nil || quotedPassage != nil) {
             question = "Review the attached material."
         }
         return ([question] + context).joined(separator: "\n\n")
@@ -2053,8 +2066,9 @@ struct ConversationView: View {
         composerFocused = false
         if let sample {
             do {
-                conversation = try sample.reply(to: draft, in: chatID)
+                conversation = try sample.reply(to: source, in: chatID)
                 draft = ""
+                quotedPassage = nil
             } catch {
                 self.error = error.localizedDescription
             }
@@ -2073,7 +2087,7 @@ struct ConversationView: View {
 
     private func steer() async {
         guard let remote, let run, run.canSteer == true, let turn = run.turnId,
-              screenshot == nil, document == nil, canSubmitDraft else { return }
+              screenshot == nil, document == nil, quotedPassage == nil, canSubmitDraft else { return }
         let savedDraft = draft
         let prompt = pendingSteering.flatMap { $0.expectedTurnId == turn && $0.source == savedDraft ? $0 : nil }
             ?? BridgeSteerPrompt(expectedTurnId: turn, source: savedDraft)
@@ -2094,43 +2108,9 @@ struct ConversationView: View {
         }
     }
 
-    @ViewBuilder
-    private func discussionActions(for selection: BridgeSelection) -> some View {
-        let overlapping = (conversation?.discussions ?? []).filter { discussion in
-            let source = discussion.source
-            return source.messageId == selection.messageId && source.revisionId == selection.revisionId
-                && source.startByte < selection.endByte && selection.startByte < source.endByte
-        }
-        let exact = overlapping.filter {
-            $0.source.startByte == selection.startByte && $0.source.endByte == selection.endByte
-        }
-        let matches = exact.isEmpty ? overlapping : exact
-
-        HStack {
-            if exact.isEmpty {
-                Button("Start discussion") {
-                    clearPassageSelection()
-                    selectedPassage = selection
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            if let discussion = matches.first, matches.count == 1 {
-                Button("Open discussion") { openDiscussion(discussion.id) }
-                    .buttonStyle(.borderedProminent)
-            } else if !matches.isEmpty {
-                Menu("Open discussion") {
-                    ForEach(matches) { discussion in
-                        Button(discussion.title) { openDiscussion(discussion.id) }
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            Button("Clear selection", systemImage: "xmark") { clearPassageSelection() }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.bordered)
-        }
-        .padding(6)
-        .background(.regularMaterial, in: Capsule())
+    private func addQuote(_ source: String) {
+        guard !inkEnabled, pending == nil else { return }
+        quotedPassage = [quotedPassage, source].compactMap { $0 }.joined(separator: "\n\n")
     }
 
     private func openDiscussion(_ id: String) {
@@ -2139,7 +2119,6 @@ struct ConversationView: View {
     }
 
     private func clearPassageSelection() {
-        passageToDiscuss = nil
         clearSelectionRequest = UUID()
     }
 
@@ -2197,6 +2176,7 @@ struct ConversationView: View {
             pending = nil
             screenshot = nil
             document = nil
+            quotedPassage = nil
             submittedDraft = ""
             if prompt.queueNext == true {
                 if let snapshot = try? await remote.load(liveControls: hasLiveControls) { conversation = snapshot }
