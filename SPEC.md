@@ -84,7 +84,7 @@ The iPad keeps a durable cache and a queue of unsynced changes for either home. 
 
 ## Records and revisions
 
-Each message revision stores one UTF-8 source string. The clients render Markdown and LaTeX from that string, including inline `\( … \)` and display `\[ … \]` math. Rendering maps displayed content back to source ranges. A selection that crosses prose and math uses one source range. If the renderer exposes a formula as one selectable unit, map that selection to the full delimiter span so the saved quote renders correctly. Quoted passages use the same renderer. Copy as source returns the original text and delimiters.
+Each message revision stores one UTF-8 source string. The clients render Markdown and LaTeX from that string, including inline `\( … \)` and display `\[ … \]` math. Rendering maps displayed content back to source ranges. A selection that crosses prose and math uses one source range per message. If the renderer exposes a formula as one selectable unit, map that selection to the full delimiter span so the saved quote renders correctly. Quoted passages use the same renderer. The standard **Copy** action in BoardGPT copies the selected source as plain text, including the original LaTeX commands and delimiters, in every chat and discussion. A selection spanning messages copies the selected source from each message in reading order, separated by blank lines.
 
 | Record | What it stores |
 | --- | --- |

@@ -7,6 +7,13 @@
 - Follow the nearby Swift and SwiftUI patterns. Reuse existing types and helpers where they fit. Keep logic at its point of use until there is a clear reason to extract it.
 - Keep cleanup, renames, formatting, dependency updates, and configuration changes out of feature and bug-fix diffs unless the fix depends on them.
 
+## Repository layout
+
+- Open [BoardGPT.xcodeproj](BoardGPT.xcodeproj) and use the `BoardGPT` scheme. The project's synchronized groups map [BoardGPT/](BoardGPT/) to the iPad app, [BoardGPTTests/](BoardGPTTests/) to unit tests, and [BoardGPTUITests/](BoardGPTUITests/) to UI tests.
+- The app's SwiftUI workspace and bridge client live in [BoardGPT/](BoardGPT/). The bundled WebKit timeline, rich-text renderer, and fonts live in [BoardGPT/ChatRenderer/](BoardGPT/ChatRenderer/). The offline sample fixture ships with the app. Bridge test fixtures live in the unit-test target.
+- [scripts/](scripts/) holds development helpers. [work/](work/) holds reference artifacts.
+- Use [NEXT-IPAD.md](NEXT-IPAD.md) for the active iPad backlog and [HANDOFF.md](HANDOFF.md) for the implementation handoff and pilot milestones.
+
 ## BoardGPT and ResOS
 
 - Use [SPEC.md](SPEC.md) for product behavior and the [ResOS bridge](RESOS-BRIDGE.md) and [discussion bridge](DISCUSSIONS-BRIDGE.md) for wire contracts.

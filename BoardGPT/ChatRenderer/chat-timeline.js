@@ -5,6 +5,7 @@
   const paper = document.getElementById("paper");
   const menu = document.querySelector("aside");
   const encoder = new TextEncoder();
+  const copySources = new WeakMap();
   let entries = [];
   let previous = null;
   let focusedRequest = null;
@@ -70,6 +71,12 @@
     return a.start < b.end && b.start < a.end;
   }
 
+  function renderSource(source, marks) {
+    const rich = window.BoardGPTRichText.renderRichText(source, marks);
+    copySources.set(rich.root, { source, rich });
+    return rich;
+  }
+
   function addMessage(message, archived, snapshot) {
     const article = document.createElement("article");
     article.dataset.role = message.role;
@@ -89,7 +96,7 @@
       : null;
     const marks = links.map(link => link.span);
     if (focus) marks.push(focus);
-    const rich = window.BoardGPTRichText.renderRichText(message.source, marks);
+    const rich = renderSource(message.source, marks);
 
     for (const mark of rich.root.querySelectorAll("mark")) {
       const span = rich.spanOf(mark);
@@ -175,6 +182,26 @@
     reportSelection(null);
   }
 
+  function copySelection(event) {
+    const selection = window.getSelection();
+    if (!event.clipboardData || !selection?.rangeCount || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0);
+    const selectedSources = [];
+    for (const root of timeline.querySelectorAll(".chat-rich")) {
+      const entry = copySources.get(root);
+      if (!entry || !range.intersectsNode(root)) continue;
+      const within = range.cloneRange();
+      if (!root.contains(range.startContainer)) within.setStart(root, 0);
+      if (!root.contains(range.endContainer)) within.setEnd(root, root.childNodes.length);
+      const span = entry.rich.selection(within);
+      if (!span || ![span.start, span.end].every(offset => isCharacterBoundary(entry.source, offset))) continue;
+      selectedSources.push(entry.source.slice(span.start, span.end));
+    }
+    if (!selectedSources.length) return;
+    event.clipboardData.setData("text/plain", selectedSources.join("\n\n"));
+    event.preventDefault();
+  }
+
   let paperWidth;
   let paperHeight = 0;
   let scale = 1;
@@ -231,7 +258,7 @@
           JSON.stringify(message) === JSON.stringify(previousMessages[index]))) return false;
     const body = timeline.lastElementChild.querySelector(".chat-rich");
     if (!body) return false;
-    body.replaceWith(window.BoardGPTRichText.renderRichText(latest.source).root);
+    body.replaceWith(renderSource(latest.source).root);
     return true;
   }
 
@@ -278,7 +305,7 @@
     if (snapshot.source) {
       const quote = document.createElement("blockquote");
       quote.className = "discussion-source";
-      quote.append(window.BoardGPTRichText.renderRichText(snapshot.source.quote).root);
+      quote.append(renderSource(snapshot.source.quote).root);
       quote.append(button("View source", () => post({ viewSource: true })));
       timeline.append(quote);
     }
@@ -304,6 +331,7 @@
   };
 
   document.addEventListener("selectionchange", selectionChanged);
+  document.addEventListener("copy", copySelection);
   document.addEventListener("pointerdown", event => {
     if (choosingDiscussion && !menu.contains(event.target)) closeMenu();
   });
