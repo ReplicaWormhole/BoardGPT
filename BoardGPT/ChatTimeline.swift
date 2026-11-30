@@ -46,6 +46,7 @@ struct ChatTimeline: UIViewRepresentable {
     let onImage: (String) -> Void
     let onFile: (ProjectFileLink) -> Void
     let pages: ChatPages
+    let composerClearance: CGFloat
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -63,6 +64,7 @@ struct ChatTimeline: UIViewRepresentable {
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
+        view.underPageBackgroundColor = .clear
         view.scrollView.keyboardDismissMode = .interactive
         let refresh = UIRefreshControl()
         refresh.addTarget(context.coordinator, action: #selector(Coordinator.refresh(_:)), for: .valueChanged)
@@ -83,6 +85,7 @@ struct ChatTimeline: UIViewRepresentable {
         page.onInkSaved = onInkSaved
         page.onAskAboutInk = onAskAboutInk
         page.configurePaper(paper)
+        page.configureComposerClearance(composerClearance)
         page.configureDrawing(enabled: inkEnabled, style: inkStyle, fingerInk: fingerInk, undoRequest: undoInkRequest,
                               onPencilTap: onPencilTap)
         context.coordinator.onDiscussion = onDiscussion
@@ -133,6 +136,7 @@ struct ChatTimeline: UIViewRepresentable {
             rendered = nil
             render(in: webView)
             page?.showPaper()
+            page?.syncComposerClearance()
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async
@@ -174,7 +178,9 @@ struct ChatTimeline: UIViewRepresentable {
             ) { result in
                 guard self.rendered == snapshot else { return }
                 switch result {
-                case .success: self.page?.refreshPages()
+                case .success(let value):
+                    self.page?.refreshPages()
+                    if let offset = value as? NSNumber { self.page?.revealMessageBottom(at: CGFloat(offset.doubleValue)) }
                 case .failure: self.rendered = nil
                 }
             }
@@ -244,6 +250,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
     private var activeStyle: ChatInkStyle?
     private var undoRequest: UUID?
     private var paperHeight: CGFloat = 0
+    private var composerClearance: CGFloat = 0
     private var zoom: CGFloat = 1
     private var pinchStart: (scale: CGFloat, anchor: CGPoint)?
     private var pendingZoom: (scale: CGFloat, offset: CGPoint)?
@@ -255,8 +262,9 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         super.init(frame: .zero)
         clipsToBounds = true
         webView.scrollView.contentInsetAdjustmentBehavior = .never
-        addSubview(paperView)
         addSubview(webView)
+        // Keep paper visible over WebKit's backing surface, including during zoom and refresh.
+        addSubview(paperView)
 
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
@@ -326,6 +334,29 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         guard paperView.style != style else { return }
         paperView.style = style
         updatePaperPosition()
+    }
+
+    func configureComposerClearance(_ height: CGFloat) {
+        let height = ceil(max(0, height))
+        guard composerClearance != height else { return }
+        let scroll = webView.scrollView
+        let previousBottom = max(0, scroll.contentSize.height - scroll.bounds.height + composerClearance)
+        let wasAtBottom = previousBottom > 0 && abs(previousBottom - scroll.contentOffset.y) < 2
+        composerClearance = height
+        scroll.contentInset.bottom = height
+        syncComposerClearance()
+        followTimeline()
+        if wasAtBottom { revealMessageBottom(at: scroll.contentSize.height) }
+    }
+
+    func syncComposerClearance() {
+        webView.evaluateJavaScript("window.setComposerClearance?.(\(composerClearance))")
+    }
+
+    func revealMessageBottom(at offset: CGFloat) {
+        let scroll = webView.scrollView
+        let limit = max(0, scroll.contentSize.height - scroll.bounds.height + composerClearance)
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: min(max(0, offset), limit)), animated: false)
     }
 
     func addPaper() {
@@ -438,10 +469,12 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         let size = CGSize(width: max(bounds.width, timeline.contentSize.width) / zoom,
                           height: max(bounds.height, timeline.contentSize.height) / zoom)
         if canvas.contentSize != size { canvas.contentSize = size }
+        let clearance = composerClearance / zoom
+        if canvas.contentInset.bottom != clearance { canvas.contentInset.bottom = clearance }
 
         // Match the web view during pull-to-refresh without extending the drawing area.
         let top = timeline.contentOffset.y / zoom
-        let clampedTop = min(max(0, top), max(0, size.height - canvas.bounds.height))
+        let clampedTop = min(max(0, top), max(0, size.height - canvas.bounds.height + clearance))
         let left = timeline.contentOffset.x / zoom
         let clampedLeft = min(max(0, left), max(0, size.width - canvas.bounds.width))
         let offset = CGPoint(x: clampedLeft, y: clampedTop)

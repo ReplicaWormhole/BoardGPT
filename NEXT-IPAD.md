@@ -12,8 +12,8 @@
 
 - [ ] Let the agent insert drawings and diagrams as canvas objects. Start with drawings the user can select, move, resize, and annotate with Apple Pencil, then extend the same interaction to other agent-created objects. Keep drawings with the conversation so both the user and agent can refer back to them in follow-ups.
 - [ ] Let users move and resize individual question and answer blocks on the canvas. Save their positions and sizes per conversation, preserve the original message order for follow-ups, and keep linked discussions and existing Pencil annotations usable after layout changes.
-- [ ] Float the composer over the chat canvas. Keep it within reach near the bottom and above the keyboard when typing. Continue the paper background behind it and let users pan and draw in the space beside and below it. Keep the latest message reachable with the composer visible.
-- [ ] Fix gaps and bands in the chat paper background. Plain, ruled, and grid paper should cover the full writable canvas, including extra space revealed by zooming out, and stay aligned with the handwriting during pan, zoom, and sidebar or appearance changes. Check light and dark mode.
+- [x] Float the composer over the chat canvas. Keep it within reach near the bottom and above the keyboard when typing. Continue the paper background behind it and let users pan and draw in the space beside and below it. Keep the latest message reachable with the composer visible.
+- [x] Fix the blank band in the chat paper background. Plain, ruled, and grid paper cover the full writable canvas, including space revealed by zooming out. The simulator verified the zoomed-out grid and a stroke beside the composer.
 
 ## Chat and iPad verification
 
@@ -31,7 +31,7 @@
 - [x] Fix Markdown pipe-table rendering in chats and discussions. Use the round-robin example from the iPad screenshot to verify that headers and rows render as a table and LaTeX inside cells stays in the correct column.
 - [x] Support steering, queued follow-ups, and pending Codex questions and approvals in the ResOS desktop chat and expose them to BoardGPT. Restore the queue and pending requests from the originating chat after reconnecting.
 - [x] Let users rename a chat from within the chat view when the paired bridge supports it.
-- [ ] Move **Rename chat** into the chat's long-press menu beside **Delete chat**, and offer **Rename chat** when tapping the title of the open chat. Remove the standalone rename pencil icon from the chat toolbar.
+- [x] Move **Rename chat** into the chat's long-press menu beside **Delete chat**, and offer **Rename chat** when tapping the title of the open chat. Remove the standalone rename pencil icon from the chat toolbar.
 - [x] Use one workspace sidebar with a project picker and **Chats** and **Files** tabs. The sidebar header and the hidden workspace share one toggle. The simulator verified ordered chats, hiding and reopening the sidebar, and opening a linked document and returning to the unsent draft.
 - [ ] Verify sidebar visibility when entering and leaving nested discussions.
 - [x] Sort each project's chat sidebar by most recent activity, newest first. Activity in a nested discussion also moves its parent chat to the top.

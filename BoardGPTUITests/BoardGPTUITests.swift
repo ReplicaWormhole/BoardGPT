@@ -50,14 +50,18 @@ final class BoardGPTUITests: XCTestCase {
         app.launch()
         app.buttons["Open sample conversation"].tap()
 
+        let titleBar = app.navigationBars["Least squares"]
+        XCTAssertTrue(titleBar.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Rename chat"].exists)
+        titleBar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let rename = app.buttons["Rename chat"]
-        XCTAssertTrue(rename.waitForExistence(timeout: 8))
+        XCTAssertTrue(rename.waitForExistence(timeout: 5))
         rename.tap()
-        let field = app.alerts.textFields["Chat title"]
-        XCTAssertTrue(field.exists)
+        let field = app.textFields["Chat title"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Least squares".count) + "Working notes")
-        app.alerts.buttons["Save"].tap()
+        app.navigationBars["Rename chat"].buttons["Save"].tap()
         XCTAssertTrue(app.navigationBars["Working notes"].waitForExistence(timeout: 5))
 
         let overview = app.buttons["Page overview"]
@@ -245,21 +249,37 @@ final class BoardGPTUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments.append("--boardgpt-ui-sample")
         app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
+        XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
         app.buttons["Open sample conversation"].tap()
 
         let message = app.webViews.staticTexts["How do we derive the normal equations?"]
         XCTAssertTrue(message.waitForExistence(timeout: 10))
         let mode = app.buttons["chat-ink-mode"]
+        app.buttons["Appearance"].tap()
+        app.buttons["Dark"].tap()
         mode.tap()
         let canvas = app.descendants(matching: .any)["chat-ink-canvas"].firstMatch
         XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        app.buttons["Paper"].tap()
+        app.buttons["Grid"].tap()
+        app.buttons["Done"].tap()
         let originalWidth = message.frame.width
         canvas.pinch(withScale: 1.5, velocity: 1)
         XCTAssertGreaterThan(message.frame.width, originalWidth * 1.2)
         canvas.pinch(withScale: 0.5, velocity: -1)
         XCTAssertLessThan(message.frame.width, originalWidth * 0.9)
         XCTAssertEqual(canvas.frame.width, app.webViews.firstMatch.frame.width, accuracy: 3)
+
+        let composer = app.descendants(matching: .any)["chat-composer"].firstMatch
+        XCTAssertGreaterThan(canvas.frame.maxY, composer.frame.maxY + 40)
+        let finger = app.buttons["Draw with finger"]
+        if !finger.isSelected { finger.tap() }
+        let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.93))
+        let end = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.93))
+        start.press(forDuration: 0.15, thenDragTo: end)
+        XCTAssertEqual(canvas.value as? String, "1 strokes")
+        keepScreenshot("Zoomed-out grid and floating composer")
     }
 
     @MainActor
@@ -472,6 +492,18 @@ final class BoardGPTUITests: XCTestCase {
         project.tap()
         let root = app.buttons["chat-sidebar_chat"]
         XCTAssertTrue(root.waitForExistence(timeout: 8))
+        root.tap()
+        root.press(forDuration: 1.2)
+        let rename = app.buttons["Rename chat"].firstMatch
+        XCTAssertTrue(rename.waitForExistence(timeout: 5))
+        rename.tap()
+        let field = app.textFields["Chat title"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Fixture chat".count) + "New fixture title")
+        app.navigationBars["Rename chat"].buttons["Save"].tap()
+        XCTAssertTrue(app.navigationBars["New fixture title"].waitForExistence(timeout: 8))
+        XCTAssertEqual(root.label, "New fixture title")
         app.buttons["discussion-tree-sidebar_chat"].tap()
         let child = app.buttons["chat-discussion_fixture"]
         XCTAssertTrue(child.waitForExistence(timeout: 8))

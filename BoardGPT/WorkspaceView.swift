@@ -12,6 +12,7 @@ private struct ConversationRoute: Hashable {
 }
 
 private extension EnvironmentValues {
+    @Entry var workspaceRenamedChat: BridgeChat? = nil
     @Entry var pushConversation: ((ConversationRoute) -> Void)? = nil
 }
 
@@ -298,6 +299,7 @@ private struct ProjectsView: View {
                 showingRecentAnswers = false
             }
         }
+        .environment(\.workspaceRenamedChat, renamedChat)
         .sheet(isPresented: $showingSavedImages) {
             SavedChatImagesView(images: SavedChatImages(pairing: host.inkOrigin))
         }
@@ -322,7 +324,7 @@ private struct ProjectsView: View {
                               browsingFiles: Binding(
                                 get: { filesByProject[selectedProject.id] ?? false },
                                 set: { filesByProject[selectedProject.id] = $0 }
-                              ), renamedChat: renamedChat, activityRefresh: activityRefresh, onDelete: { removed in
+                              ), renamedChat: renamedChat, activityRefresh: activityRefresh, onRename: { renamedChat = $0 }, onDelete: { removed in
                         deletedChats.formUnion(removed)
                         if let answer = recentAnswer, removed.contains(answer.conversationId) {
                             recentAnswer = nil
@@ -662,6 +664,7 @@ private struct ChatsView: View {
     @Binding var browsingFiles: Bool
     let renamedChat: BridgeChat?
     let activityRefresh: UUID
+    let onRename: (BridgeChat) -> Void
     let onDelete: (Set<String>) -> Void
     let showChat: () -> Void
 
@@ -670,6 +673,7 @@ private struct ChatsView: View {
     @State private var loaded = false
     @State private var loading = false
     @State private var creating = false
+    @State private var chatToRename: BridgeChat?
     @State private var chatToDelete: BridgeChat?
     @State private var deleting = false
     @State private var deletionError: String?
@@ -754,6 +758,12 @@ private struct ChatsView: View {
                 .accessibilityIdentifier("chat-" + chat.id)
                 .accessibilityAddTraits(selection == chat.id ? .isSelected : [])
                 .contextMenu {
+                    if capabilities.contains("renameChat") {
+                        Button("Rename chat", systemImage: "pencil") {
+                            chatToRename = chat
+                        }
+                        .disabled(deleting)
+                    }
                     if capabilities.contains("deleteChat") {
                         Button(chat.parentId == nil ? "Delete chat" : "Delete discussion",
                                systemImage: "trash", role: .destructive) { chatToDelete = chat }
@@ -833,6 +843,11 @@ private struct ChatsView: View {
             }
         } message: { chat in
             Text("Delete \(chat.title), its replies, and all discussions beneath it?")
+        }
+        .sheet(item: $chatToRename) { chat in
+            ChatRenameSheet(title: chat.title) { newTitle in
+                onRename(try await host.renameChat(chat.id, in: project.id, title: newTitle))
+            }
         }
         .alert("Can’t delete conversation", isPresented: Binding(
             get: { deletionError != nil }, set: { if !$0 { deletionError = nil } }
@@ -922,6 +937,55 @@ private struct ChatsView: View {
     }
 }
 
+private struct ChatRenameSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let save: (String) async throws -> Void
+    @State private var draft: String
+    @State private var saving = false
+    @State private var error: String?
+
+    init(title: String, save: @escaping (String) async throws -> Void) {
+        self.title = title
+        self.save = save
+        _draft = State(initialValue: title)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Chat title", text: $draft)
+                    .disabled(saving)
+                if let error { Text(error).foregroundStyle(.secondary) }
+            }
+            .navigationTitle("Rename chat")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { Task { await submit() } }
+                        .disabled(saving || BridgeChat.validTitle(draft) == nil || BridgeChat.validTitle(draft) == title)
+                }
+            }
+        }
+        .interactiveDismissDisabled(saving)
+    }
+
+    private func submit() async {
+        guard !saving, let updated = BridgeChat.validTitle(draft), updated != title else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            try await save(updated)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
 struct ConversationView: View {
     private struct ActiveInk: Identifiable {
         let id = UUID()
@@ -966,6 +1030,8 @@ struct ConversationView: View {
     @Environment(\.pushConversation) private var pushConversation
     @Environment(\.showWorkspaceFile) private var showWorkspaceFile
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.workspaceRenamedChat) private var workspaceRenamedChat
+    @State private var composerHeight: CGFloat = 0
     @State private var dictation = ComposerDictation()
     private let host: ResOSBridge?
     private let projectID: String?
@@ -1057,8 +1123,6 @@ struct ConversationView: View {
     @State private var inkScreenshotID: UUID?
     @State private var canRename = false
     @State private var showingRename = false
-    @State private var renaming = false
-    @State private var titleDraft = ""
     @State private var canQueue = false
     @State private var hasLiveControls = false
     @State private var showingRunControls = false
@@ -1204,13 +1268,8 @@ struct ConversationView: View {
                 })
             }
         }
-        .alert("Rename chat", isPresented: $showingRename) {
-            TextField("Chat title", text: $titleDraft)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { Task { await renameChat() } }
-                .disabled(validTitle == nil || validTitle == conversation?.title)
-        } message: {
-            Text("Enter a title of up to 120 characters.")
+        .sheet(isPresented: $showingRename) {
+            if let conversation { ChatRenameSheet(title: conversation.title, save: renameChat) }
         }
     }
 
@@ -1219,8 +1278,16 @@ struct ConversationView: View {
         .navigationTitle(conversation?.title ?? "Conversation")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { conversationToolbar }
-        .safeAreaInset(edge: .bottom) {
-            composer
+        .overlay(alignment: .bottom) {
+            composer.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+        }
+        .onChange(of: workspaceRenamedChat) { _, renamed in
+            guard let renamed else { return }
+            if renamed.id == chatID { conversation?.title = renamed.title }
+            if let index = conversation?.discussions?.firstIndex(where: { $0.id == renamed.id }),
+               let existing = conversation?.discussions?[index] {
+                conversation?.discussions?[index] = BridgeDiscussion(id: existing.id, title: renamed.title, source: existing.source)
+            }
         }
         .task { await load() }
         .task(id: inkRefresh) { await refreshInkPDF() }
@@ -1318,7 +1385,7 @@ struct ConversationView: View {
                     onRefresh: load,
                     onImage: { requestedImage = $0 },
                     onFile: openFile,
-                    pages: pages
+                    pages: pages, composerClearance: composerHeight
                 )
                 .overlay {
                     if inkEnabled {
@@ -1346,6 +1413,11 @@ struct ConversationView: View {
     }
 
     @ToolbarContentBuilder private var conversationToolbar: some ToolbarContent {
+        if canRename, conversation != nil {
+            ToolbarTitleMenu {
+                Button("Rename chat") { showingRename = true }
+            }
+        }
         ToolbarItemGroup(placement: .topBarTrailing) {
             BoardAppearanceMenu()
             Button("Page overview", systemImage: "rectangle.split.2x1") { showingPages.toggle() }
@@ -1355,13 +1427,6 @@ struct ConversationView: View {
                 Task { await exportChatPDF() }
             }
             .disabled(pages.count == 0 || exportingChat)
-            if canRename {
-                Button("Rename chat", systemImage: "pencil.line") {
-                    titleDraft = conversation?.title ?? ""
-                    showingRename = true
-                }
-                .disabled(conversation == nil || renaming)
-            }
             if canShareInk {
                 Button("Ask about this page", systemImage: "text.bubble") { Task { await attachInkPage() } }
                     .disabled(pages.count == 0 || publishingInk || screenshot != nil || pending != nil)
@@ -1467,28 +1532,14 @@ struct ConversationView: View {
         }
     }
 
-    private var validTitle: String? {
-        let title = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let unsupported = CharacterSet.controlCharacters.union(.newlines)
-        guard !title.isEmpty, title.utf16.count <= 120, title.rangeOfCharacter(from: unsupported) == nil else { return nil }
-        return title
-    }
-
-    private func renameChat() async {
-        guard let title = validTitle, !renaming, title != conversation?.title else { return }
-        renaming = true
-        defer { renaming = false }
-        do {
-            if let remote {
-                let renamed = try await remote.host.renameChat(chatID, in: remote.projectID, title: title)
-                conversation?.title = renamed.title
-                onRename?(renamed)
-            } else if let sample {
-                try sample.rename(chatID, title: title)
-                conversation?.title = title
-            }
-        } catch {
-            self.error = error.localizedDescription
+    private func renameChat(_ title: String) async throws {
+        if let remote {
+            let renamed = try await remote.host.renameChat(chatID, in: remote.projectID, title: title)
+            conversation?.title = renamed.title
+            onRename?(renamed)
+        } else if let sample {
+            try sample.rename(chatID, title: title)
+            conversation?.title = title
         }
     }
 

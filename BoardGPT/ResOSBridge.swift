@@ -11,6 +11,13 @@ struct BridgeChat: Decodable, Hashable, Identifiable {
     let parentId: String?
     var lastActivity: Double? = nil
 
+    static func validTitle(_ draft: String) -> String? {
+        let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unsupported = CharacterSet.controlCharacters.union(.newlines)
+        guard !title.isEmpty, title.utf16.count <= 120, title.rangeOfCharacter(from: unsupported) == nil else { return nil }
+        return title
+    }
+
     static func orderedByActivity(_ chats: [Self]) -> [Self] {
         let parents = Dictionary(chats.map { ($0.id, $0.parentId) }, uniquingKeysWith: { first, _ in first })
         var times: [String: Double] = [:]

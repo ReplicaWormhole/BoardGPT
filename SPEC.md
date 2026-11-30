@@ -23,11 +23,13 @@ Render Markdown pipe tables as rows and columns, including inline LaTeX in cells
 
 The composer supports on-device dictation where iPadOS provides a supported speech recognizer. Dictated words are inserted into the editable draft and require an explicit Send.
 
+The composer floats above the writable canvas near the bottom of the window and rises with the keyboard. Paper continues behind it. The margins around the composer remain available for panning and Pencil input, and the chat can scroll its latest message above the composer. Plain, ruled, and grid paper cover the full writable viewport and stay registered with the ink when zooming or panning.
+
 **Navigate and export a chat.** The top-right **Page overview** opens a scrollable sidebar of numbered thumbnails and highlights the page at the top of the canvas. Tap a thumbnail to jump to that page. Use a consistent page height in canvas coordinates so page numbers stay the same while zooming. **Export PDF** shares the entire canvas as a paginated PDF through the system share sheet, including visible Pencil ink and added paper. Export keeps the chat open at its current reading position.
 
 Pinch below the fitted scale to make the chat and its existing ink smaller together. Draw in the exposed space beside and below the chat. The extent needed by saved strokes remains reachable when zooming or reopening the chat, and PDF export includes those strokes.
 
-**Rename a chat.** Choose **Rename chat** from the conversation toolbar. Use a nonblank title up to 120 UTF-16 code units. When the paired bridge supports renaming, ResOS stores the title for the chat and uses it in chat lists and discussion links. Sending the first message preserves a user-assigned title. The sample conversation supports renaming within its current session.
+**Rename a chat.** Tap the open conversation’s title and choose **Rename chat**, or long-press its row in the chat picker and choose **Rename chat** beside the deletion action. Use a nonblank title up to 120 UTF-16 code units. When the paired bridge supports renaming, ResOS stores the title for the chat and uses it in chat lists and discussion links. Sending the first message preserves a user-assigned title. The sample conversation supports renaming from its title within its current session.
 
 **Delete from the sidebar.** Long-press a chat, nested discussion, or project row to open its actions. Confirm deletion before proceeding. Deleting a chat or discussion removes its replies and descendant discussions from the conversation list, search, and Recent answers. Keep the parent and siblings of a deleted discussion. Project deletion unlinks the project from ResOS and keeps its Linux files and saved notebook. Relinking the same folder restores access to the notebook. Reject deletion while affected runs are queued or running. Show the actions only on bridges that advertise support.
 

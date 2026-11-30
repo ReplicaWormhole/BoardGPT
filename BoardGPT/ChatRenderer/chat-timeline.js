@@ -276,6 +276,8 @@
   let inkBottom = 0;
   let scale = 1;
   let magnification = 1;
+  let composerClearance = 0;
+  window.setComposerClearance = height => { composerClearance = height; };
   function sizePaper() {
     if (!paperWidth) return;
     paper.style.height = Math.ceil(Math.max(window.innerHeight, Math.max(paperHeight, inkBottom, timeline.offsetHeight) * scale)) + "px";
@@ -315,7 +317,7 @@
   };
 
   function messageBottom() {
-    return timeline.getBoundingClientRect().bottom + window.scrollY;
+    return timeline.lastElementChild ? timeline.lastElementChild.getBoundingClientRect().bottom + window.scrollY : 0;
   }
 
   function updateStreamingMessage(snapshot, latest, previousLatest) {
@@ -352,7 +354,8 @@
     fitPage();
     const oldTop = window.scrollY;
     const bottom = messageBottom();
-    const nearBottom = oldTop < bottom && bottom - window.innerHeight - oldTop < 80;
+    const readingHeight = Math.max(1, window.innerHeight - composerClearance);
+    const nearBottom = !previous || (oldTop < bottom && bottom - readingHeight - oldTop < 80);
     const latest = snapshot.messages.at(-1);
     const previousLatest = previous?.messages.at(-1);
     const latestMessageChanged = latest?.id !== previousLatest?.id || latest?.source !== previousLatest?.source;
@@ -360,7 +363,7 @@
       previous = snapshot;
       sizePaper();
       if (nearBottom && window.getSelection()?.isCollapsed !== false) {
-        window.scrollTo(window.scrollX, messageBottom() - window.innerHeight);
+        return Math.max(0, messageBottom() - readingHeight);
       }
       return;
     }
@@ -397,7 +400,7 @@
       focusedRequest = snapshot.focusRequest;
       target.scrollIntoView({ block: "center" });
     } else if (!snapshot.focus && nearBottom && latestMessageChanged) {
-      window.scrollTo(window.scrollX, messageBottom() - window.innerHeight);
+      return Math.max(0, messageBottom() - readingHeight);
     } else {
       window.scrollTo(window.scrollX, oldTop);
     }
