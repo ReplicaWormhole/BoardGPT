@@ -1,4 +1,5 @@
 import Testing
+import PDFKit
 import WebKit
 @testable import BoardGPT
 
@@ -83,8 +84,102 @@ struct ChatCopyTests {
         ])
     }
 
-    private final class Navigation: NSObject, WKNavigationDelegate {
+    @Test func notebookReservesQuestionAndReplySpaceAndExportsSavedNotes() async throws {
+        let url = try #require(Bundle.main.url(forResource: "chat-timeline", withExtension: "html"))
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 760, height: 420))
+        let store = ConversationInkStore(namespace: UUID().uuidString, projectID: nil, conversationID: "notes")
+        let note = ConversationCanvas.Note(id: UUID(), source: #"Offscreen notebook proof \(x^2\)"#, x: 80, y: 1_150, width: 260)
+        var saved = try store.loadCanvas()
+        saved.notes.append(note)
+        try store.saveCanvas(saved)
+        let reloaded = try store.loadCanvas()
+        #expect(reloaded.notes.first?.source == note.source)
+        let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(reloaded))
+        let page = ChatPage(webView: webView, inkStore: store)
+        page.frame = webView.frame
+        page.layoutIfNeeded()
+        let navigation = Navigation()
+        let messages: [BridgeMessage] = [
+            .init(id: "old", revisionId: "old", role: .assistant, source: "Original reply"),
+            .init(id: "question", revisionId: "question", role: .user, source: "Review the attached material.", imageId: "annotated-page"),
+            .init(id: "reply", revisionId: "reply", role: .assistant, source: "New reply"),
+            .init(id: "later", revisionId: "later", role: .user, source: "Question below the new ink"),
+        ]
+        navigation.onNotebookChange = { [weak page] change in
+            page?.applyNotebookChange(change, messages: messages)
+        }
+        let controller = webView.configuration.userContentController
+        controller.add(navigation, name: "boardGPT")
+        defer { controller.removeScriptMessageHandler(forName: "boardGPT") }
+        webView.navigationDelegate = navigation
+        try await navigation.load(url, in: webView)
+        let result = try await webView.callAsyncJavaScript(#"""
+            window.loadNotebook(notebook);
+            window.setBoardPaperHeight(0, null, 0, 980);
+            const old = { id: "old", role: "assistant", source: "Original reply" };
+            const question = { id: "question", role: "user", source: "Review the attached material.", imageId: "annotated-page" };
+            const reply = { id: "reply", role: "assistant", source: "New reply", revisionId: "reply" };
+            const snapshot = { messages: [old], discussions: [], activeMessageIDs: ["reply"], latexTypography: true };
+            const article = id => document.querySelector(`article[data-message-id="${id}"]`);
+            const top = id => article(id).getBoundingClientRect().top + scrollY;
+            await window.renderTimeline(snapshot, 760);
+            const originalTop = top("old");
+            const note = document.querySelector(".notebook-note");
+            const noteBottom = note.getBoundingClientRect().bottom + scrollY;
+            await window.renderTimeline({ ...snapshot, messages: [old, question] }, 760);
+            const questionTop = top("question");
+            const questionBottom = article("question").getBoundingClientRect().bottom + scrollY;
+            await window.renderTimeline({ ...snapshot, messages: [old, question, reply] }, 760);
+            const replyTop = top("reply");
+            window.setBoardPaperHeight(0, null, 0, 1750);
+            await window.renderTimeline({ ...snapshot, messages: [old, question, { ...reply, source: "New streamed content" }] }, 760);
+            const streamedTop = top("reply");
+            const later = { id: "later", role: "user", source: "Question below the new ink" };
+            await window.renderTimeline({ ...snapshot, activeMessageIDs: [], messages: [old, question, reply, later] }, 760);
+            window.setNotebookMode("select");
+            return { originalTop, oldTop: top("old"), noteBottom, questionTop, questionBottom,
+                finalQuestionTop: top("question"), hasAttachment: !!article("question").querySelector(".message-action"),
+                replyTop, streamedTop, finalTop: top("reply"), laterTop: top("later"),
+                mathRendered: !!note.querySelector("math"), noteWidth: note.style.width };
+            """#, arguments: ["notebook": payload], in: nil, contentWorld: .page)
+        let layout = try #require(result as? [String: Any])
+        let replyTop = try #require(layout["replyTop"] as? Double)
+        let noteBottom = try #require(layout["noteBottom"] as? Double)
+        let questionTop = try #require(layout["questionTop"] as? Double)
+        let questionBottom = try #require(layout["questionBottom"] as? Double)
+        #expect(layout["originalTop"] as? Double == layout["oldTop"] as? Double)
+        #expect(questionTop >= noteBottom + 23, "\(layout)")
+        #expect(layout["finalQuestionTop"] as? Double == questionTop)
+        #expect(layout["hasAttachment"] as? Bool == true)
+        #expect(replyTop >= questionBottom)
+        #expect(layout["streamedTop"] as? Double == replyTop)
+        #expect(layout["finalTop"] as? Double == replyTop)
+        #expect((layout["laterTop"] as? Double ?? 0) >= 1_773)
+        #expect(layout["mathRendered"] as? Bool == true)
+        #expect(layout["noteWidth"] as? String == "260px")
+        for _ in 0..<60 where webView.scrollView.contentSize.height < 1750 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(try store.loadCanvas().placements["question"]?.minimumTop == CGFloat(questionTop))
+        page.refreshPages()
+        let data = try await page.renderPDF(title: "Notebook")
+        let pdf = try #require(PDFDocument(data: data))
+        let secondPage = try #require(pdf.page(at: 1)?.string)
+        #expect(secondPage.precomposedStringWithCompatibilityMapping.contains("Offscreen notebook proof"))
+        #expect(secondPage.contains("Review the attached material."))
+        #expect(secondPage.contains("New reply"))
+        #expect(!secondPage.contains("Move reply"))
+    }
+
+    private final class Navigation: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         private var completion: CheckedContinuation<Void, Error>?
+        var onNotebookChange: (([String: Any]) -> Void)?
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let body = message.body as? [String: Any], let change = body["notebookChange"] as? [String: Any] {
+                onNotebookChange?(change)
+            }
+        }
 
         func load(_ page: URL, in webView: WKWebView) async throws {
             try await withCheckedThrowingContinuation { completion in

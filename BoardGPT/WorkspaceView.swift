@@ -1102,6 +1102,7 @@ struct ConversationView: View {
     @State private var linkedPDF: PDFMarkup?
     @State private var openedLinkedPDF: PDFMarkup?
     @State private var inkEnabled = false
+    @State private var textTool = false
     @State private var activeInk: ActiveInk?
     @State private var inkRevisions: Set<String> = []
     @AppStorage("chatInkTool") private var inkTool = ChatInkTool.pen
@@ -1380,6 +1381,7 @@ struct ConversationView: View {
                     inkStore: conversationInkStore,
                     paper: paperStyle,
                     inkEnabled: inkEnabled,
+                    textTool: textTool,
                     inkStyle: ChatInkStyle(tool: inkTool, tip: inkTip, size: inkSize, color: inkColor,
                                            opacity: inkOpacity, eraserMode: eraserMode, eraserSize: eraserSize,
                                            selectionMode: selectionMode),
@@ -1396,6 +1398,7 @@ struct ConversationView: View {
                         if !inkEnabled, selectedPassage == nil { selectedPassage = selection }
                     },
                     onQuote: addQuote,
+                    onAskAboutNote: addNoteToDraft,
                     clearSelectionRequest: clearSelectionRequest,
                     onSource: showSource,
                     onRefresh: load,
@@ -1409,7 +1412,8 @@ struct ConversationView: View {
                             tool: $inkTool, tip: $inkTip, size: $inkSize, color: $inkColor, opacity: $inkOpacity,
                             fingerInk: $fingerInk, eraserMode: $eraserMode, eraserSize: $eraserSize,
                             selectionMode: $selectionMode,
-                            canUndo: canUndoInk, onUndo: { undoInkRequest = UUID() }, paper: paperSettings
+                            canUndo: canUndoInk, onUndo: { undoInkRequest = UUID() }, paper: paperSettings,
+                            textTool: $textTool
                         )
                     }
                 }
@@ -2173,6 +2177,14 @@ struct ConversationView: View {
     private func addQuote(_ source: String) {
         guard !inkEnabled, pending == nil else { return }
         quotedPassage = [quotedPassage, source].compactMap { $0 }.joined(separator: "\n\n")
+    }
+
+    private func addNoteToDraft(_ source: String) {
+        guard pending == nil else { return }
+        inkEnabled = false
+        textTool = false
+        addQuote("Notebook note\n" + source)
+        composerFocused = true
     }
 
     private func openDiscussion(_ id: String) {

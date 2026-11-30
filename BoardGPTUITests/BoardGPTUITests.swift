@@ -245,6 +245,66 @@ final class BoardGPTUITests: XCTestCase {
     }
 
     @MainActor
+    func testNotebookTextCanBePlacedMovedAndUsedInTheDraft() {
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-ui-sample")
+        app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.buttons["Open sample conversation"].tap()
+
+        let timeline = app.webViews.firstMatch
+        XCTAssertTrue(timeline.staticTexts["How do we derive the normal equations?"].waitForExistence(timeout: 10))
+        app.buttons["chat-ink-mode"].tap()
+        app.buttons["Text"].tap()
+        timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.48)).tap()
+        let source = timeline.textViews["Note source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 6))
+        source.typeText(#"Check the notebook proof \(x^2\)"#)
+        timeline.buttons["Done"].tap()
+        app.buttons["Select"].tap()
+
+        let move = timeline.buttons["Move note"]
+        XCTAssertTrue(move.waitForExistence(timeout: 5))
+        let original = move.frame
+        let start = move.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: 60, dy: 40)))
+        XCTAssertGreaterThan(move.frame.midX, original.midX + 30)
+        XCTAssertGreaterThan(move.frame.midY, original.midY + 20)
+        let beforeBodyDrag = move.frame
+        let viewOrigin = timeline.coordinate(withNormalizedOffset: .zero)
+        let body = viewOrigin.withOffset(CGVector(dx: beforeBodyDrag.midX - timeline.frame.minX,
+                                                  dy: beforeBodyDrag.minY - timeline.frame.minY - 18))
+        body.press(forDuration: 0.02, thenDragTo: body.withOffset(CGVector(dx: 52, dy: 28)))
+        XCTAssertGreaterThan(move.frame.midX, beforeBodyDrag.midX + 26)
+        XCTAssertGreaterThan(move.frame.midY, beforeBodyDrag.midY + 14)
+        let resize = timeline.buttons["Resize note"]
+        let beforeResize = move.frame.midY
+        let resizeStart = resize.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        resizeStart.press(forDuration: 0.15, thenDragTo: resizeStart.withOffset(CGVector(dx: -165, dy: 0)))
+        XCTAssertGreaterThan(move.frame.midY, beforeResize + 10)
+        let reply = timeline.buttons["Move reply"].firstMatch
+        XCTAssertTrue(reply.exists)
+        let replyX = reply.frame.midX
+        let replyStart = reply.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        replyStart.press(forDuration: 0.15, thenDragTo: replyStart.withOffset(CGVector(dx: -60, dy: 25)))
+        XCTAssertLessThan(reply.frame.midX, replyX - 30)
+        timeline.buttons["Ask about note"].tap()
+        XCTAssertTrue(app.buttons["Quoted passage"].waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        app.buttons["Open sample conversation"].tap()
+        XCTAssertTrue(timeline.staticTexts["How do we derive the normal equations?"].waitForExistence(timeout: 8))
+        app.buttons["chat-ink-mode"].tap()
+        if !app.buttons["Select"].isSelected { app.buttons["Select"].tap() }
+        let edit = timeline.buttons["Edit note"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        XCTAssertEqual(source.value as? String, #"Check the notebook proof \(x^2\)"#)
+    }
+
+    @MainActor
     func testChatCanPinchZoom() {
         let app = XCUIApplication()
         app.launchArguments.append("--boardgpt-ui-sample")

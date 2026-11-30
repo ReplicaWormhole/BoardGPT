@@ -28,6 +28,7 @@ struct ChatTimeline: UIViewRepresentable {
     let inkStore: ConversationInkStore
     let paper: ChatPaperStyle
     let inkEnabled: Bool
+    let textTool: Bool
     let inkStyle: ChatInkStyle
     let fingerInk: Bool
     let undoInkRequest: UUID
@@ -40,6 +41,7 @@ struct ChatTimeline: UIViewRepresentable {
     let onDiscussion: (String) -> Void
     let onStartDiscussion: (BridgeSelection) -> Void
     let onQuote: (String) -> Void
+    let onAskAboutNote: (String) -> Void
     let clearSelectionRequest: UUID
     let onSource: (BridgeAnchor) -> Void
     let onRefresh: () async -> Void
@@ -86,11 +88,13 @@ struct ChatTimeline: UIViewRepresentable {
         page.onAskAboutInk = onAskAboutInk
         page.configurePaper(paper)
         page.configureComposerClearance(composerClearance)
-        page.configureDrawing(enabled: inkEnabled, style: inkStyle, fingerInk: fingerInk, undoRequest: undoInkRequest,
+        page.configureDrawing(enabled: inkEnabled && !textTool, style: inkStyle, fingerInk: fingerInk, undoRequest: undoInkRequest,
                               onPencilTap: onPencilTap)
+        context.coordinator.configureCanvasMode(!inkEnabled ? "read" : textTool ? "text" : inkStyle.tool == .select ? "select" : "draw")
         context.coordinator.onDiscussion = onDiscussion
         context.coordinator.onStartDiscussion = onStartDiscussion
         context.coordinator.onQuote = onQuote
+        context.coordinator.onAskAboutNote = onAskAboutNote
         context.coordinator.onSource = onSource
         context.coordinator.onRefresh = onRefresh
         context.coordinator.onImage = onImage
@@ -116,6 +120,7 @@ struct ChatTimeline: UIViewRepresentable {
         var onDiscussion: ((String) -> Void)?
         var onStartDiscussion: ((BridgeSelection) -> Void)?
         var onQuote: ((String) -> Void)?
+        var onAskAboutNote: ((String) -> Void)?
         private var clearedSelectionRequest: UUID?
         var onSource: ((BridgeAnchor) -> Void)?
         var onRefresh: (() async -> Void)?
@@ -123,6 +128,19 @@ struct ChatTimeline: UIViewRepresentable {
         var onFile: ((ProjectFileLink) -> Void)?
         private var ready = false
         private var rendered: Snapshot?
+        private var canvasMode = "read"
+
+        func configureCanvasMode(_ mode: String) {
+            guard canvasMode != mode else { return }
+            canvasMode = mode
+            if ready { updateCanvasMode() }
+        }
+
+        private func updateCanvasMode() {
+            page?.canvasSelectionEnabled = canvasMode == "select"
+            page?.webView.callAsyncJavaScript("window.setNotebookMode(mode)", arguments: ["mode": canvasMode],
+                                               in: nil, in: .page, completionHandler: nil)
+        }
 
         @objc func refresh(_ control: UIRefreshControl) {
             Task {
@@ -134,9 +152,11 @@ struct ChatTimeline: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             ready = true
             rendered = nil
-            render(in: webView)
+            page?.initializeNotebook()
             page?.showPaper()
             page?.syncComposerClearance()
+            updateCanvasMode()
+            render(in: webView)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async
@@ -196,7 +216,14 @@ struct ChatTimeline: UIViewRepresentable {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any],
                   let snapshot else { return }
-            if let id = body["image"] as? String,
+            if let change = body["notebookChange"] as? [String: Any] {
+                page?.applyNotebookChange(change, messages: snapshot.messages)
+            } else if let targets = body["notebookHitTargets"] as? [[String: Any]] {
+                page?.setNotebookHitTargets(targets)
+            } else if snapshot.canAddQuote, let id = (body["askAboutNote"] as? String).flatMap(UUID.init(uuidString:)),
+                      let note = page?.notebook?.notes.first(where: { $0.id == id }), !note.source.isEmpty {
+                onAskAboutNote?(note.source)
+            } else if let id = body["image"] as? String,
                snapshot.messages.contains(where: { $0.id == id && $0.imageId != nil }) {
                 onImage?(id)
             } else if snapshot.canOpenFiles, let target = body["projectFile"] as? String, let link = ProjectFileLink(target) {
@@ -223,7 +250,7 @@ struct ChatTimeline: UIViewRepresentable {
 }
 
 @MainActor
-final class ChatPage: UIView, PKCanvasViewDelegate {
+final class ChatPage: UIView, PKCanvasViewDelegate, UIGestureRecognizerDelegate {
     // The web page and the drawing share these coordinates, scaled to fit a narrower window.
     nonisolated static let paperWidth: CGFloat = 760
 
@@ -237,7 +264,13 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
 
     private let canvas = PencilInkCanvas()
     private let paperView = ChatPaperView()
+    private let noteMoveSurface = UIView()
     private let inkStore: ConversationInkStore
+    private(set) var notebook: ConversationCanvas?
+    private var notebookHitTargets: [(rect: CGRect, moveID: String?)] = []
+    private var movingNoteID: String?
+    var canvasSelectionEnabled = false
+    private var pageCaptures = 0
     weak var pages: ChatPages?
     private var pagesReady = false
     private var drawing = PKDrawing()
@@ -263,6 +296,14 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
         backgroundColor = BoardPalette.canvasUI
         clipsToBounds = true
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        // Route only note drags here so neither the web scroll view nor PencilKit can take over mid-stroke.
+        noteMoveSurface.accessibilityElementsHidden = true
+        addSubview(noteMoveSurface)
+        let moveNote = UIPanGestureRecognizer(target: self, action: #selector(moveNotebookNote(_:)))
+        moveNote.delegate = self
+        moveNote.maximumNumberOfTouches = 1
+        moveNote.allowedTouchTypes = [UITouch.TouchType.direct, .pencil, .indirectPointer].map { NSNumber(value: $0.rawValue) }
+        noteMoveSurface.addGestureRecognizer(moveNote)
         addSubview(webView)
         // Keep paper visible over WebKit's backing surface, including during zoom and refresh.
         addSubview(paperView)
@@ -294,6 +335,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
             // A failed read must not overwrite the saved drawing.
         }
         paperHeight = max(inkStore.loadPaperHeight(), drawing.bounds.isNull ? 0 : drawing.bounds.maxY)
+        notebook = try? inkStore.loadCanvas()
         updateCanvasAccessibility()
         scrollObservations = [
             webView.scrollView.observe(\.contentSize) { [weak self] _, _ in
@@ -308,11 +350,105 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("ChatPage requires a web view and ink store") }
 
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        guard canvasSelectionEnabled, let hit, hit === canvas || hit.isDescendant(of: canvas) else { return hit }
+        guard let target = notebookHitTarget(at: point) else { return hit }
+        if target.moveID != nil { return noteMoveSurface }
+        return webView.hitTest(convert(point, to: webView), with: event) ?? hit
+    }
+
+    private func notebookHitTarget(at point: CGPoint) -> (rect: CGRect, moveID: String?)? {
+        let offset = webView.scrollView.contentOffset
+        let documentPoint = CGPoint(x: point.x + offset.x, y: point.y + offset.y)
+        return notebookHitTargets.first(where: { $0.rect.contains(documentPoint) })
+    }
+
+    func setNotebookHitTargets(_ targets: [[String: Any]]) {
+        notebookHitTargets = targets.compactMap { target in
+            guard let values = target["rect"] as? [CGFloat], values.count == 4, values.allSatisfy(\.isFinite),
+                  values[2] > 0, values[3] > 0 else { return nil }
+            let rect = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
+            return (rect, target["moveID"] as? String)
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard canvasSelectionEnabled, gestureRecognizer.numberOfTouches == 0 else { return false }
+        movingNoteID = notebookHitTarget(at: touch.location(in: self))?.moveID
+        return movingNoteID != nil
+    }
+
+    @objc private func moveNotebookNote(_ gesture: UIPanGestureRecognizer) {
+        let translation = gesture.translation(in: self)
+        let phase: String
+        switch gesture.state {
+        case .began: phase = "begin"
+        case .changed: phase = "move"
+        case .ended: phase = "end"
+        case .cancelled, .failed: phase = "cancel"
+        default: return
+        }
+        guard let id = movingNoteID else { return }
+        if phase == "end" || phase == "cancel" { movingNoteID = nil }
+        webView.callAsyncJavaScript("window.dragNotebookNote(id, phase, dx, dy)",
+                                    arguments: ["id": id, "phase": phase, "dx": translation.x, "dy": translation.y],
+                                    in: nil, in: .page, completionHandler: nil)
+    }
+
+    func initializeNotebook() {
+        guard let notebook, let data = try? JSONEncoder().encode(notebook),
+              let payload = try? JSONSerialization.jsonObject(with: data) else {
+            onInkError?("BoardGPT couldn’t open the saved notebook notes and message positions.")
+            return
+        }
+        webView.callAsyncJavaScript("window.loadNotebook(notebook)", arguments: ["notebook": payload],
+                                    in: nil, in: .page, completionHandler: nil)
+    }
+
+    func applyNotebookChange(_ change: [String: Any], messages: [BridgeMessage]) {
+        guard var notebook else { return }
+        var affectsPaper = true
+        if let source = change["note"], let data = try? JSONSerialization.data(withJSONObject: source, options: [.fragmentsAllowed]),
+           let note = try? JSONDecoder().decode(ConversationCanvas.Note.self, from: data),
+           note.source.utf16.count <= 20_000, (-100_000...100_000).contains(note.x),
+           (0...1_000_000).contains(note.y), (120...760).contains(note.width) {
+            if let index = notebook.notes.firstIndex(where: { $0.id == note.id }) {
+                notebook.notes[index] = note
+            } else {
+                notebook.notes.append(note)
+            }
+        } else if let id = (change["deleteNote"] as? String).flatMap(UUID.init(uuidString:)) {
+            guard let index = notebook.notes.firstIndex(where: { $0.id == id }) else { return }
+            notebook.notes.remove(at: index)
+        } else if let id = change["messageID"] as? String,
+                  let source = change["placement"], let data = try? JSONSerialization.data(withJSONObject: source, options: [.fragmentsAllowed]),
+                  let placement = try? JSONDecoder().decode(ConversationCanvas.MessagePlacement.self, from: data),
+                  messages.contains(where: { $0.id == id && ($0.role == .assistant || (placement.dx == 0 && placement.dy == 0)) }),
+                  (0...1_000_000).contains(placement.minimumTop), abs(placement.dx) <= 100_000, abs(placement.dy) <= 1_000_000 {
+            notebook.placements[id] = placement
+        } else if let id = change["lastMessageID"] as? String, messages.contains(where: { $0.id == id }) {
+            guard notebook.lastMessageID != id else { return }
+            notebook.lastMessageID = id
+            affectsPaper = false
+        } else {
+            return
+        }
+        self.notebook = notebook
+        do {
+            try inkStore.saveCanvas(notebook)
+            if affectsPaper { onInkSaved?() }
+        } catch {
+            onInkError?("BoardGPT couldn’t save the notebook changes.")
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         synchronizingScroll = true
         paperView.frame = bounds
         webView.frame = bounds
+        noteMoveSurface.frame = bounds
         layoutCanvas()
         synchronizingScroll = false
 
@@ -595,6 +731,12 @@ final class ChatPage: UIView, PKCanvasViewDelegate {
     }
 
     private func capturePage(_ rect: CGRect) async throws -> CGPDFPage {
+        pageCaptures += 1
+        defer {
+            pageCaptures -= 1
+            if pageCaptures == 0 { webView.evaluateJavaScript("window.setNotebookCapture?.(false)") }
+        }
+        _ = try await webView.evaluateJavaScript("window.setNotebookCapture?.(true); true")
         let configuration = WKPDFConfiguration()
         configuration.rect = rect
         configuration.allowTransparentBackground = true

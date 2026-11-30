@@ -18,8 +18,29 @@
   }
   body { margin: 0; color: var(--text); background: transparent; }
   ::selection { background: light-dark(#c9d8ee, #40577c); color: var(--text); }
-  #paper { overflow: clip; }
+  #paper { position: relative; overflow: clip; }
   main { box-sizing: border-box; margin: 0; padding: 16px 20px; transform-origin: top left; }
+  #notes { position: absolute; inset: 0 auto auto 0; transform-origin: top left; pointer-events: none; }
+  .notebook-note { position: absolute; box-sizing: border-box; min-height: 36px; padding: 8px 12px;
+    background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; pointer-events: auto; }
+  .note-tools { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 6px; }
+  .note-tools button, .reply-handle { padding: 4px 8px; font-size: 13px; min-height: 32px; }
+  .note-tools .note-move { min-height: 44px; cursor: grab; }
+  .notebook-drag { touch-action: none; user-select: none; cursor: grab; }
+  .reply-handle { position: absolute; top: 0; right: 0; z-index: 1; }
+  .notebook-editor { position: fixed; z-index: 3; box-sizing: border-box; top: 12px; left: 50%;
+    transform: translateX(-50%); width: min(520px, calc(100% - 24px)); padding: 12px;
+    background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; box-shadow: 0 5px 16px #0003; }
+  .notebook-editor textarea { display: block; box-sizing: border-box; width: 100%; height: 7em; max-height: 22vh;
+    color: var(--text); background: transparent; border: 1px solid var(--edge); border-radius: 6px;
+    font: 16px system-ui; padding: 8px; margin: 6px 0; }
+  .notebook-editor button + button { margin-left: 6px; }
+  body:not([data-notebook-mode="select"]) .reply-handle,
+  body:not([data-notebook-mode="select"]) .note-tools { visibility: hidden; }
+  .notebook-capture .notebook-control { opacity: 0; }
+  body:not([data-notebook-mode="select"]) .note-tools { pointer-events: none; }
+  .notebook-note .note-tools { position: absolute; top: 100%; left: 0; z-index: 2; width: max-content;
+    max-width: min(75vw, 350px); }
   article { display: flex; flex-direction: column; align-items: flex-start; margin-bottom: 20px; }
   article[data-role="user"] { align-items: flex-end; }
   .message { max-width: 100%; min-width: 0; box-sizing: border-box; padding: 8px 12px; }
@@ -54,7 +75,7 @@
   aside button:active, aside button:focus-visible { background: var(--selected); }
   .message-action { margin: 6px 8px 0 0; }
 </style>
-<div id="paper"><main aria-label="Conversation messages"></main></div>
+<div id="paper"><main aria-label="Conversation messages"></main><div id="notes" aria-label="Notebook notes"></div></div>
 <aside aria-label="Selection actions" hidden></aside>
 <script src="rich-text.js"></script>
 <script src="chat-timeline.js"></script>

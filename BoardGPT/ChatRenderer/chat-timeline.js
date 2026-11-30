@@ -3,6 +3,7 @@
 
   const timeline = document.querySelector("main");
   const paper = document.getElementById("paper");
+  const notesLayer = document.getElementById("notes");
   const menu = document.querySelector("aside");
   const encoder = new TextEncoder();
   const copySources = new WeakMap();
@@ -171,7 +172,7 @@
       open.className = "message-action";
       bubble.append(open);
     }
-    if (!archived && snapshot.legacyReplySpacingIDs.includes(message.id)) {
+    if (!archived && snapshot.legacyReplySpacingIDs?.includes(message.id)) {
       const spacer = document.createElement("button");
       spacer.className = "message-action";
       spacer.style.visibility = "hidden";
@@ -183,6 +184,7 @@
     article.append(bubble);
     timeline.append(article);
     if (!archived && !snapshot.activeMessageIDs.includes(message.id)) entries.push({ message, rich });
+    return article;
   }
 
   window.clearTimelineSelection = () => {
@@ -276,11 +278,315 @@
   let inkBottom = 0;
   let scale = 1;
   let magnification = 1;
+  let paperLeft = 0;
   let composerClearance = 0;
+  let notebookLoaded = false;
+  let lastMessageID;
+  const placements = new Map();
+  const notes = new Map();
+  let editor = null;
+  let canvasMode = "read";
+
+  function notebookPost(body) {
+    window.webkit?.messageHandlers?.boardGPT?.postMessage(body);
+  }
+
+  function saveChange(change) {
+    notebookPost({ notebookChange: change });
+  }
+
+  function paperRect(element) {
+    const origin = notesLayer.getBoundingClientRect();
+    const rect = element.getBoundingClientRect();
+    return {
+      x: (rect.left - origin.left) / scale, y: (rect.top - origin.top) / scale,
+      width: rect.width / scale, height: rect.height / scale
+    };
+  }
+
+  function noteBottom() {
+    let bottom = 0;
+    for (const { box } of notes.values()) {
+      const rect = paperRect(box);
+      bottom = Math.max(bottom, rect.y + rect.height);
+    }
+    return bottom;
+  }
+
+  let hitFrame = null;
+  function documentRect(element) {
+    const rect = element.getBoundingClientRect();
+    return [rect.left + scrollX, rect.top + scrollY, rect.width, rect.height];
+  }
+
+  function updateHitRects() {
+    if (canvasMode !== "select" || hitFrame !== null) return;
+    hitFrame = requestAnimationFrame(() => {
+      hitFrame = null;
+      if (canvasMode !== "select") return;
+      const targets = [];
+      if (editor) targets.push({ rect: documentRect(editor.panel) });
+      // Notes are painted over the transcript. Hit-test their controls in the same order.
+      for (const { note, box, controls, move } of [...notes.values()].reverse()) {
+        for (const control of controls.children) {
+          const rect = documentRect(control);
+          targets.push(control === move ? { rect, moveID: note.id } : { rect });
+        }
+        targets.push({ rect: documentRect(box), moveID: note.id });
+      }
+      for (const handle of timeline.querySelectorAll(".reply-handle")) {
+        targets.push({ rect: documentRect(handle) });
+      }
+      notebookPost({ notebookHitTargets: targets });
+    });
+  }
+
+  function setDrag(handle, capture, update, finish) {
+    handle.classList.add("notebook-drag");
+    let start;
+    handle.addEventListener("pointerdown", event => {
+      if (start || event.button !== 0) return;
+      event.preventDefault();
+      start = { id: event.pointerId, x: event.pageX, y: event.pageY, value: capture() };
+      handle.setPointerCapture(event.pointerId);
+    });
+    function move(event) {
+      update(start.value, (event.pageX - start.x) / scale, (event.pageY - start.y) / scale);
+      sizePaper();
+    }
+    handle.addEventListener("pointermove", event => {
+      if (start?.id === event.pointerId) move(event);
+    });
+    handle.addEventListener("pointerup", event => {
+      if (start?.id !== event.pointerId) return;
+      move(event);
+      start = null;
+      finish();
+    });
+    handle.addEventListener("lostpointercapture", event => {
+      if (start?.id !== event.pointerId) return;
+      update(start.value, 0, 0);
+      start = null;
+      sizePaper();
+    });
+  }
+
+  function layoutNote({ note, box }) {
+    const x = Math.max(-paperLeft / scale, note.x);
+    Object.assign(box.style, { left: x + "px", top: note.y + "px", width: note.width + "px" });
+  }
+
+  let noteDrag = null;
+  window.dragNotebookNote = (id, phase, dx, dy) => {
+    if (phase === "begin") {
+      const entry = notes.get(id);
+      if (!entry || canvasMode !== "select") return;
+      const { x, y } = paperRect(entry.box);
+      noteDrag = { entry, x, y, paperWidth: paper.offsetWidth, paperHeight: paper.offsetHeight };
+    }
+    if (noteDrag?.entry.note.id !== id) return;
+    const { entry, x, y } = noteDrag;
+    const { note } = entry;
+    if (phase !== "cancel") {
+      note.x = Math.max(-paperLeft / scale, x + dx / scale);
+      note.y = Math.max(0, y + dy / scale);
+      layoutNote(entry);
+    }
+    if (phase === "end" || phase === "cancel") {
+      // Keep the last visible position if iPadOS interrupts a live drag.
+      noteDrag = null;
+      saveChange({ note });
+    }
+    sizePaper();
+  };
+
+  function closeEditor() {
+    if (!editor) return;
+    const { entry, panel } = editor;
+    editor = null;
+    panel.remove();
+    if (!entry.note.source.trim()) {
+      entry.box.remove();
+      notes.delete(entry.note.id);
+      saveChange({ deleteNote: entry.note.id });
+    }
+    sizePaper();
+  }
+
+  function editNote(entry) {
+    if (editor?.entry === entry) {
+      editor.field.focus();
+      return;
+    }
+    closeEditor();
+    const panel = document.createElement("section");
+    panel.className = "notebook-editor notebook-control";
+    const label = document.createElement("label");
+    label.textContent = "Note source";
+    const field = document.createElement("textarea");
+    field.value = entry.note.source;
+    field.maxLength = 20000;
+    field.spellcheck = false;
+    field.autocapitalize = "off";
+    field.setAttribute("autocorrect", "off");
+    field.placeholder = String.raw`Type prose or LaTeX, e.g. \(x^2\)`;
+    label.append(field);
+    panel.append(label);
+    const preview = document.createElement("div");
+    preview.style.cssText = "max-height: 12vh; overflow: auto; margin-bottom: 6px;";
+    function updatePreview() {
+      const rich = renderSource(entry.note.source, [], false).root;
+      entry.preview.replaceChildren(rich);
+      preview.replaceChildren(rich.cloneNode(true));
+    }
+    updatePreview();
+    panel.append(preview, button("Done", closeEditor), button("Delete note", () => {
+      entry.note.source = "";
+      closeEditor();
+    }));
+    field.addEventListener("input", () => {
+      entry.note.source = field.value;
+      updatePreview();
+      saveChange({ note: entry.note });
+      sizePaper();
+    });
+    document.body.append(panel);
+    editor = { entry, panel, field };
+    field.focus();
+    sizePaper();
+  }
+
+  function addNote(note) {
+    const box = document.createElement("section");
+    box.className = "notebook-note";
+    box.setAttribute("aria-label", "Notebook note");
+    const preview = document.createElement("div");
+    if (note.source) preview.append(renderSource(note.source, [], false).root);
+    const controls = document.createElement("div");
+    controls.className = "note-tools notebook-control";
+    const move = dragButton("Move note");
+    move.className = "note-move";
+    const entry = { note, box, preview, controls, move };
+    const resize = dragButton("Resize note");
+    controls.append(move, resize, button("Edit note", () => editNote(entry)), button("Ask about note", () => {
+      if (!note.source.trim()) return;
+      closeEditor();
+      notebookPost({ askAboutNote: note.id });
+    }));
+    setDrag(resize, () => note.width, (width, dx) => {
+      note.width = Math.max(120, Math.min(760, width + dx));
+      layoutNote(entry);
+    }, () => saveChange({ note }));
+    box.append(preview, controls);
+    box.addEventListener("click", event => {
+      if (canvasMode === "text" && !event.target.closest("button")) editNote(entry);
+    });
+    layoutNote(entry);
+    notes.set(note.id, entry);
+    notesLayer.append(box);
+    return entry;
+  }
+
+  paper.addEventListener("click", event => {
+    if (!notebookLoaded || canvasMode !== "text" || event.target.closest("button, a, [role=button], .notebook-note")) return;
+    const origin = notesLayer.getBoundingClientRect();
+    const note = {
+      id: crypto.randomUUID(), source: "",
+      x: (event.clientX - origin.left) / scale, y: Math.max(0, (event.clientY - origin.top) / scale), width: 280
+    };
+    editNote(addNote(note));
+  });
+
+  window.loadNotebook = state => {
+    closeEditor();
+    notes.clear();
+    notesLayer.replaceChildren();
+    for (const note of state.notes) addNote(note);
+    placements.clear();
+    for (const [id, placement] of Object.entries(state.replies)) placements.set(id, placement);
+    lastMessageID = state.lastMessageID;
+    notebookLoaded = true;
+    sizePaper();
+  };
+  window.setNotebookCapture = shown => document.body.classList.toggle("notebook-capture", shown);
+  window.setNotebookMode = mode => {
+    if (canvasMode === mode) return;
+    closeEditor();
+    canvasMode = mode;
+    document.body.dataset.notebookMode = mode;
+    window.clearTimelineSelection();
+    updateHitRects();
+  };
+
+  function dragButton(label) {
+    const handle = document.createElement("button");
+    handle.textContent = label;
+    return handle;
+  }
+
+  function arrangeMessage(article, message, incoming, occupiedBottom) {
+    const { id, role } = message;
+    let placement = placements.get(id);
+    if (!placement) {
+      const minimumTop = incoming && occupiedBottom > 0 && occupiedBottom > paperRect(article).y - 24
+        ? Math.ceil(occupiedBottom + 24) : 0;
+      placement = { minimumTop, dx: 0, dy: 0 };
+      if (minimumTop) {
+        placements.set(id, placement);
+        saveChange({ messageID: id, placement });
+      }
+    }
+    const gap = placement.minimumTop > 0 ? Math.max(0, placement.minimumTop - paperRect(article).y) : 0;
+    if (gap > 0) {
+      const space = document.createElement("div");
+      space.style.height = gap + "px";
+      article.before(space);
+    }
+    if (role !== "assistant") return 0;
+    article.style.position = "relative";
+    const move = dragButton("Move reply");
+    move.className = "reply-handle notebook-control";
+    article.append(move);
+    function positionReply() {
+      const moved = placement.dx !== 0 || placement.dy !== 0;
+      article.classList.toggle("moved-reply", moved);
+      article.style.translate = moved ? `${placement.dx}px ${placement.dy}px` : "";
+    }
+    positionReply();
+    setDrag(move, () => {
+      const rect = paperRect(article);
+      return { ...placement, left: rect.x - placement.dx, top: rect.y - placement.dy };
+    }, (start, dx, dy) => {
+      placement.dx = Math.max(-start.left - paperLeft / scale, start.dx + dx);
+      placement.dy = Math.max(-start.top, start.dy + dy);
+      positionReply();
+    }, () => {
+      placements.set(id, placement);
+      saveChange({ messageID: id, placement });
+    });
+    return placement.dy > 0 ? paperRect(article).y + article.offsetHeight : 0;
+  }
+
   window.setComposerClearance = height => { composerClearance = height; };
   function sizePaper() {
     if (!paperWidth) return;
-    paper.style.height = Math.ceil(Math.max(window.innerHeight, Math.max(paperHeight, inkBottom, timeline.offsetHeight) * scale)) + "px";
+    let right = inkRight;
+    let bottom = Math.max(paperHeight, inkBottom, timeline.offsetHeight);
+    for (const { note, box, controls } of notes.values()) {
+      right = Math.max(right, Math.max(-paperLeft / scale, note.x) + Math.max(note.width, controls.offsetWidth) + 16);
+      bottom = Math.max(bottom, note.y + box.offsetHeight + controls.offsetHeight + 16);
+    }
+    for (const article of timeline.querySelectorAll(".moved-reply")) {
+      const rect = paperRect(article);
+      right = Math.max(right, rect.x + rect.width);
+      bottom = Math.max(bottom, rect.y + rect.height + 16);
+    }
+    const viewport = document.documentElement.clientWidth;
+    // Keep the viewport from shifting under the pointer when moving its outermost note inward.
+    paper.style.width = Math.ceil(Math.max(viewport, viewport * magnification,
+      paperLeft + right * scale, noteDrag?.paperWidth ?? 0)) + "px";
+    paper.style.height = Math.ceil(Math.max(window.innerHeight, bottom * scale, noteDrag?.paperHeight ?? 0)) + "px";
+    updateHitRects();
   }
 
   function fitPage() {
@@ -288,13 +594,13 @@
     const viewportWidth = document.documentElement.clientWidth;
     if (!viewportWidth) return;
     const fit = Math.min(1, viewportWidth / paperWidth);
-    const left = Math.max(0, (viewportWidth - paperWidth) / 2) * magnification;
+    paperLeft = Math.max(0, (viewportWidth - paperWidth) / 2) * magnification;
     scale = fit * magnification;
     timeline.style.width = paperWidth + "px";
     // A transform scales every glyph and the selection geometry on older WebKit versions.
-    timeline.style.transform = `translateX(${left}px) scale(${scale})`;
+    timeline.style.transform = notesLayer.style.transform = `translateX(${paperLeft}px) scale(${scale})`;
+    for (const entry of notes.values()) layoutNote(entry);
     timeline.style.minHeight = window.innerHeight / fit + "px";
-    paper.style.width = Math.ceil(Math.max(viewportWidth, viewportWidth * magnification, left + inkRight * scale)) + "px";
     sizePaper();
   }
 
@@ -341,7 +647,7 @@
   let latexFonts;
   window.renderTimeline = async (snapshot, width) => {
     const render = ++pendingRender;
-    document.documentElement.classList.toggle("latex-chat", snapshot.latexTypography);
+    document.documentElement.classList.toggle("latex-chat", Boolean(snapshot.latexTypography));
     if (snapshot.latexTypography) {
       latexFonts ??= Promise.allSettled(
         ["normal 400", "italic 400", "normal 700", "italic 700"]
@@ -355,14 +661,14 @@
     const oldTop = window.scrollY;
     const bottom = messageBottom();
     const readingHeight = Math.max(1, window.innerHeight - composerClearance);
-    const nearBottom = !previous || (oldTop < bottom && bottom - readingHeight - oldTop < 80);
+    const nearBottom = !previous || bottom - readingHeight - oldTop < 80;
     const latest = snapshot.messages.at(-1);
     const previousLatest = previous?.messages.at(-1);
     const latestMessageChanged = latest?.id !== previousLatest?.id || latest?.source !== previousLatest?.source;
     if (updateStreamingMessage(snapshot, latest, previousLatest)) {
       previous = snapshot;
       sizePaper();
-      if (nearBottom && window.getSelection()?.isCollapsed !== false) {
+      if (nearBottom && !editor && window.getSelection()?.isCollapsed !== false) {
         return Math.max(0, messageBottom() - readingHeight);
       }
       return;
@@ -385,8 +691,22 @@
       quote.append(button("View source", () => post({ viewSource: true })));
       timeline.append(quote);
     }
-    for (const message of snapshot.messages) addMessage(message, false, snapshot);
+    const priorIDs = new Set(previous?.messages.map(({ id }) => id));
+    const checkpoint = lastMessageID ? snapshot.messages.findIndex(({ id }) => id === lastMessageID) : -1;
+    let occupiedBottom = Math.max(inkBottom, noteBottom());
+    for (const [index, message] of snapshot.messages.entries()) {
+      const article = addMessage(message, false, snapshot);
+      if (notebookLoaded) {
+        const incoming = previous ? !priorIDs.has(message.id) : checkpoint >= 0 && index > checkpoint;
+        // Space only new messages. Historical handwriting keeps its original registration.
+        occupiedBottom = Math.max(occupiedBottom, arrangeMessage(article, message, incoming, occupiedBottom));
+      }
+    }
     if (archived) addMessage(archived, true, snapshot);
+    if (notebookLoaded && latest && latest.id !== lastMessageID) {
+      lastMessageID = latest.id;
+      saveChange({ lastMessageID });
+    }
     sizePaper();
     previous = snapshot;
     const target = timeline.querySelector("mark[data-focus]");
@@ -399,7 +719,7 @@
     } else if (target && focusedRequest !== snapshot.focusRequest) {
       focusedRequest = snapshot.focusRequest;
       target.scrollIntoView({ block: "center" });
-    } else if (!snapshot.focus && nearBottom && latestMessageChanged) {
+    } else if (!snapshot.focus && nearBottom && latestMessageChanged && !editor) {
       return Math.max(0, messageBottom() - readingHeight);
     } else {
       window.scrollTo(window.scrollX, oldTop);
@@ -409,6 +729,7 @@
   document.addEventListener("selectionchange", selectionChanged);
   document.addEventListener("copy", copySelection);
   window.addEventListener("scroll", positionMenu, { passive: true });
+  window.addEventListener("scroll", () => { if (editor) updateHitRects(); }, { passive: true });
   window.addEventListener("resize", positionMenu);
   document.addEventListener("pointerdown", event => {
     if (choosingDiscussion && !menu.contains(event.target)) closeMenu();

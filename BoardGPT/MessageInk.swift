@@ -577,6 +577,7 @@ struct ChatInkToolbar: View {
     let onUndo: () -> Void
     var automaticInkColor: UIColor = .label
     var paper: Binding<ChatPaperStyle>?
+    var textTool: Binding<Bool>?
 
     @State private var showingSettings = false
     @State private var showingPaper = false
@@ -603,7 +604,7 @@ struct ChatInkToolbar: View {
         let edge = InkToolbarEdge(rawValue: dock)
         let target = dragLocation.flatMap { InkToolbarEdge.near($0, in: viewport.size) }
         let vertical = (target ?? edge)?.vertical == true
-        let fullLength: CGFloat = paper == nil ? 414 : 458
+        let fullLength: CGFloat = (paper == nil ? 414 : 458) + (textTool == nil ? 0 : 44)
         let homeSize = barSize(vertical: edge?.vertical == true, fullLength: fullLength)
         let size = barSize(vertical: vertical, fullLength: fullLength)
         let bounds = movementBounds(for: size)
@@ -615,7 +616,8 @@ struct ChatInkToolbar: View {
                              y: clamped(y, from: bounds.minY, to: bounds.maxY))
 
         let selection = tool
-        let showOptions = drag == nil && (selection == .select ? selectionOptionsVisible : optionsVisible)
+        let showOptions = drag == nil && textTool?.wrappedValue != true
+            && (selection == .select ? selectionOptionsVisible : optionsVisible)
         let layout = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
 
         ZStack {
@@ -792,11 +794,14 @@ struct ChatInkToolbar: View {
     private func toolGroup(vertical: Bool, selection: ChatInkTool) -> some View {
         let groups = vertical ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
         let controls = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        let textSelected = textTool?.wrappedValue == true
         return groups {
             controls {
                 ForEach(ChatInkTool.allCases, id: \.self) { kind in
+                    let selected = !textSelected && selection == kind
                     Button {
-                        if tool == kind {
+                        textTool?.wrappedValue = false
+                        if tool == kind && !textSelected {
                             if kind == .select { selectionOptionsVisible.toggle() }
                             else { optionsVisible.toggle() }
                         } else {
@@ -805,14 +810,29 @@ struct ChatInkToolbar: View {
                     } label: {
                         Image(systemName: kind.icon)
                             .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(selection == kind ? BoardPalette.accent : BoardPalette.control)
+                            .foregroundStyle(selected ? BoardPalette.accent : BoardPalette.control)
                             .frame(width: 44, height: 44)
-                            .background(selection == kind ? BoardPalette.selected : .clear, in: Capsule())
+                            .background(selected ? BoardPalette.selected : .clear, in: Capsule())
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(kind.title)
-                    .accessibilityAddTraits(selection == kind ? .isSelected : [])
-                    .accessibilityHint(selection == kind ? "Tap to show or hide tool options." : "")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityHint(selected ? "Tap to show or hide tool options." : "")
+                }
+                if let textTool {
+                    Button {
+                        textTool.wrappedValue.toggle()
+                    } label: {
+                        Image(systemName: "textformat")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(textSelected ? BoardPalette.accent : BoardPalette.control)
+                            .frame(width: 44, height: 44)
+                            .background(textSelected ? BoardPalette.selected : .clear, in: Capsule())
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Text")
+                    .accessibilityHint("Tap the canvas to place a note.")
+                    .accessibilityAddTraits(textSelected ? .isSelected : [])
                 }
             }
             .padding(vertical ? .vertical : .horizontal, 3)
@@ -1078,12 +1098,52 @@ struct ChatInkToolbar: View {
     }
 }
 
+struct ConversationCanvas: Codable {
+    struct Note: Codable {
+        let id: UUID
+        let source: String
+        let x: CGFloat
+        let y: CGFloat
+        let width: CGFloat
+    }
+
+    struct MessagePlacement: Codable {
+        let minimumTop: CGFloat
+        let dx: CGFloat
+        let dy: CGFloat
+    }
+
+    var notes: [Note] = []
+    var placements: [String: MessagePlacement] = [:]
+    var lastMessageID: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case notes, lastMessageID
+        case placements = "replies"
+    }
+}
+
 struct ConversationInkStore {
     let namespace: String
     let projectID: String?
     let conversationID: String
 
     var hasSavedDrawing: Bool { FileManager.default.fileExists(atPath: path.path) }
+
+    func loadCanvas() throws -> ConversationCanvas {
+        do {
+            return try JSONDecoder().decode(ConversationCanvas.self, from: Data(contentsOf: canvasPath))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return ConversationCanvas()
+        }
+    }
+
+    func saveCanvas(_ canvas: ConversationCanvas) throws {
+        try FileManager.default.createDirectory(at: canvasPath.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(canvas).write(to: canvasPath, options: [.atomic, .completeFileProtectionUnlessOpen])
+    }
+
+    private var canvasPath: URL { path.deletingPathExtension().appendingPathExtension("canvas.json") }
 
     func load() throws -> PKDrawing {
         do {
