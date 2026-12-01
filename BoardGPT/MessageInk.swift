@@ -192,6 +192,7 @@ private struct MessageCanvas: UIViewRepresentable {
 final class PencilInkCanvas: PKCanvasView, UIPencilInteractionDelegate {
     var onAskAboutInk: ((CGRect) -> Void)?
     private let inkUndoManager = UndoManager()
+    private(set) var drawingBeforeMove: PKDrawing?
     private lazy var selection = InkSelection(canvas: self)
     private let pencilInteraction = UIPencilInteraction()
     private let cursorOutline = CAShapeLayer()
@@ -262,10 +263,27 @@ final class PencilInkCanvas: PKCanvasView, UIPencilInteractionDelegate {
     func replaceInk(with updated: PKDrawing) {
         let previous = drawing
         drawing = updated
+        registerInkEdit(previous: previous)
+    }
+
+    func beginInkMove(keeping stationaryInk: PKDrawing) {
+        drawingBeforeMove = drawing
+        drawing = stationaryInk
+    }
+
+    func finishInkMove(with updated: PKDrawing? = nil) {
+        guard let original = drawingBeforeMove else { return }
+        drawing = updated ?? original
+        drawingBeforeMove = nil
+        if updated != nil { registerInkEdit(previous: original) }
+    }
+
+    private func registerInkEdit(previous: PKDrawing) {
         inkUndoManager.registerUndo(withTarget: self) { canvas in
             canvas.clearInkSelection()
             canvas.replaceInk(with: previous)
         }
+        delegate?.canvasViewDrawingDidChange?(self)
     }
 
     func apply(_ style: ChatInkStyle) {

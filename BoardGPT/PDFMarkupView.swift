@@ -683,6 +683,7 @@ private final class PDFPageScrollView: UIScrollView, UIScrollViewDelegate, PKCan
     func scrollViewDidZoom(_ scrollView: UIScrollView) { centerPage() }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        guard canvas.drawingBeforeMove == nil else { return }
         let drawing = canvasView.drawing
         canvas.accessibilityValue = "\(drawing.strokes.count) strokes"
         onDrawing?(drawing)

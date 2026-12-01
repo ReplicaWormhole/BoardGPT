@@ -6,6 +6,38 @@ import WebKit
 
 @MainActor
 struct PDFMarkupTests {
+    @Test func chatInkMovePreviewsWithoutSavingAndCommitsBeforeReopen() throws {
+        let store = ConversationInkStore(namespace: UUID().uuidString, projectID: nil, conversationID: "ink-move")
+        let original = stroke()
+        try store.save(original)
+        let page = ChatPage(webView: WKWebView(), inkStore: store)
+        page.frame = CGRect(x: 0, y: 0, width: 760, height: 420)
+        page.layoutIfNeeded()
+        let canvas = try #require(page.subviews.compactMap { $0 as? PencilInkCanvas }.first)
+        canvas.configureSelection(.boxed)
+        let undo = try #require(canvas.undoManager)
+        undo.groupsByEvent = false
+
+        canvas.beginInkMove(keeping: PKDrawing())
+        #expect(canvas.drawing.strokes.isEmpty)
+        #expect(try store.load().bounds == original.bounds)
+        canvas.clearInkSelection()
+        #expect(canvas.drawing.bounds == original.bounds)
+        #expect(!undo.canUndo)
+
+        canvas.beginInkMove(keeping: PKDrawing())
+        let moved = original.transformed(using: CGAffineTransform(translationX: 50, y: 90))
+        undo.beginUndoGrouping()
+        canvas.finishInkMove(with: moved)
+        undo.endUndoGrouping()
+        #expect(canvas.drawing.bounds == moved.bounds)
+        #expect(try store.load().bounds == moved.bounds)
+
+        canvas.undoInk()
+        #expect(canvas.drawing.bounds == original.bounds)
+        #expect(try store.load().bounds == original.bounds)
+    }
+
     @Test func chatPDFIncludesOffscreenTextAndInkWithoutMovingTheReader() async throws {
         let ink = ConversationInkStore(namespace: UUID().uuidString, projectID: nil, conversationID: "export")
         try ink.save(stroke().transformed(using: CGAffineTransform(translationX: 0, y: 1_075)))

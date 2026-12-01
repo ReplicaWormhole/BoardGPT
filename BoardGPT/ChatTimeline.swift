@@ -771,8 +771,9 @@ final class ChatPage: UIView, PKCanvasViewDelegate, UIGestureRecognizerDelegate 
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        guard !applyingDrawing, drawingLoaded, let transform = drawingTransform else { return }
+        guard !applyingDrawing, drawingLoaded, canvas.drawingBeforeMove == nil, let transform = drawingTransform else { return }
         let updated = canvasView.drawing.transformed(using: transform.inverted())
+        guard updated != drawing else { return }
         let oldBounds = drawing.bounds
         drawing = updated
         updateCanvasAccessibility()

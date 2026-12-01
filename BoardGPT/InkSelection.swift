@@ -90,7 +90,6 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
         }
         canvas.addInteraction(menu)
 
-        movePreview.opacity = 0.65
         movePreview.zPosition = 100
         canvas.layer.addSublayer(movePreview)
         outline.strokeColor = UIColor.systemBlue.cgColor
@@ -139,6 +138,7 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
     }
 
     func clear() {
+        canvas?.finishInkMove()
         selected.removeAll()
         selectionBounds = .null
         start = nil
@@ -186,8 +186,16 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
                 path.move(to: origin)
                 lasso = path
             }
-            if moving, let image = image(of: selectedDrawing(in: canvas.drawing)) {
-                movePreview.contents = image.cgImage
+            if moving {
+                let drawing = canvas.drawing
+                guard let image = image(of: selectedDrawing(in: drawing))?.cgImage else {
+                    moving = false
+                    start = nil
+                    return
+                }
+                movePreview.contents = image
+                let stationary = drawing.strokes.enumerated().compactMap { selected.contains($0.offset) ? nil : $0.element }
+                canvas.beginInkMove(keeping: PKDrawing(strokes: stationary))
             }
         }
         guard let start else { return }
@@ -214,13 +222,15 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
             }
         case .ended:
             let drawing = canvas.drawing
-            if moving {
-                if offset != .zero {
+            if moving, let original = canvas.drawingBeforeMove {
+                if offset == .zero {
+                    canvas.finishInkMove()
+                } else {
                     let transform = CGAffineTransform(translationX: offset.x, y: offset.y)
-                    let moved = selectedDrawing(in: drawing).transformed(using: transform)
-                    var strokes = drawing.strokes
+                    let moved = selectedDrawing(in: original).transformed(using: transform)
+                    var strokes = original.strokes
                     for (index, stroke) in zip(selected, moved.strokes) { strokes[index] = stroke }
-                    canvas.replaceInk(with: PKDrawing(strokes: strokes))
+                    canvas.finishInkMove(with: PKDrawing(strokes: strokes))
                 }
             } else if cropping {
                 crop(to: box, in: drawing)
@@ -237,6 +247,7 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
             updateBounds(in: canvas.drawing)
             fallthrough
         case .cancelled, .failed:
+            canvas.finishInkMove()
             self.start = nil
             lasso = nil
             moving = false
