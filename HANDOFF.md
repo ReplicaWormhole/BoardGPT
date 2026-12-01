@@ -8,7 +8,18 @@ Take over BoardGPT and ResOS as the product engineer responsible for getting the
 
 ### Next iPad session
 
-Use [NEXT-IPAD.md](NEXT-IPAD.md) as the current BoardGPT backlog. Check the open items against the code and deployed bridge, then implement the outstanding TODOs in focused slices. Include any required ResOS changes and verify both sides of the bridge. Close each checkbox once its implementation or verification is complete. Record the specific blocker for checks that still need a paired iPad or an administrator. Use the milestones below for the wider pilot work.
+Start with the color pass below. Use [NEXT-IPAD.md](NEXT-IPAD.md) for subsequent BoardGPT work. Check open items against the code and deployed bridge, then implement them in focused slices. Include any required ResOS changes and verify both sides of the bridge when a slice touches the contract. Close each checkbox once its implementation or verification is complete. Use the milestones below for the wider pilot work.
+
+### Next task on iPad · Monet-inspired color
+
+The current graphite palette feels too stark. Make BoardGPT feel like a beautiful, quiet notebook that is pleasant to spend time in. Use Monet’s treatment of reflected light and blended color as the starting point. [Claude Monet, *Water Lilies* (1906), Art Institute of Chicago](https://publications.artic.edu/monet/section/135621)
+
+- Start with color, surface fills, borders, and shading. Try a pale green-gray or warm off-white canvas in light mode, and a deep blue-green canvas in dark mode. Explore muted violet or dusty rose in small accents and selected states. Treat these as directions to compare on the iPad.
+- Carry the palette through the chat canvas and grid, sidebar, composer, user bubbles, Pencil toolbar, typed notes, and selection menus. Use gentle tonal steps between surfaces. Keep the writing area quiet so long derivations, equations, links, and handwriting are easy to read. A subtle wash is worth trying around the chrome or margins.
+- Start with `BoardPalette` in [BoardGPTApp.swift](BoardGPT/BoardGPTApp.swift) and the CSS colors in [chat-timeline.html](BoardGPT/ChatRenderer/chat-timeline.html). Update [SPEC.md](SPEC.md) before the styling changes. Preserve chat typography metrics, canvas geometry, interactions, and storage so existing ink stays aligned.
+- Compare before-and-after screenshots of the same sample chat in light and dark mode. Review a long math answer, grid, visible ink, typed notes, composer, and active selection on the iPad, including a zoomed-out view. Check portrait and landscape. Use those comparisons to review palette and contrast with the user before broadening the styling pass.
+
+The functional baseline is BoardGPT commit `eff65d7` on `main`, with the live ink move fix installed and launched wirelessly on the paired iPad. All 16 unit tests and the simulator move, copy, crop, and undo test passed. The hands-on Apple Pencil check after scrolling and zooming is still open.
 
 ### Product and first customer
 
