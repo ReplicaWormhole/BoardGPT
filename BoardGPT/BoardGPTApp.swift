@@ -8,32 +8,42 @@
 import SwiftUI
 
 enum BoardPalette {
-    static let canvasUI = adaptive(light: 0xf8f8f6, dark: 0x15181d)
-    static let paperLineUI = adaptive(light: 0xdde1e7, dark: 0x222834)
+    static let canvasUI = adaptive(light: 0xf3f5ed, dark: 0x18292c)
+    static let paperLineUI = adaptive(light: 0xd5dfd4, dark: 0x2a3f41)
     static let canvas = Color(uiColor: canvasUI)
-    static let sidebar = Color(uiColor: adaptive(light: 0xeff1f4, dark: 0x1c2027))
-    static let panel = Color(uiColor: adaptive(light: 0xfdfdfc, dark: 0x232832))
-    static let selected = Color(uiColor: adaptive(light: 0xdde6f4, dark: 0x29374a))
-    static let edge = Color(uiColor: adaptive(light: 0xd9dfe8, dark: 0x343b48))
-    static let text = Color(uiColor: adaptive(light: 0x242932, dark: 0xe9e7e2))
-    static let control = Color(uiColor: adaptive(light: 0x525d70, dark: 0xb7bfcd))
-    static let accent = Color(uiColor: adaptive(light: 0x365985, dark: 0x9db4ef))
+    static let sidebar = Color(uiColor: adaptive(light: 0xe4ebe4, dark: 0x203235))
+    static let panel = Color(uiColor: adaptive(light: 0xfbfaf3, dark: 0x2a3c40))
+    static let panelWash = Color(uiColor: adaptive(light: 0xedf2eb, dark: 0x34464b))
+    static let selected = Color(uiColor: adaptive(light: 0xe8dfec, dark: 0x493d54))
+    static let edge = Color(uiColor: adaptive(light: 0xcbd6cc, dark: 0x485c5d))
+    static let text = Color(uiColor: adaptive(light: 0x26352f, dark: 0xeaece3))
+    static let control = Color(uiColor: adaptive(light: 0x4b6057, dark: 0xb9c9c4))
+    static let accent = Color(uiColor: adaptive(light: 0x694c79, dark: 0xd0b9e3))
+    static let inkSelection = rgb(0x9274a0)
+    static let inkCrop = rgb(0xae7849)
 
     private static func adaptive(light: Int, dark: Int) -> UIColor {
         UIColor { traits in
-            let value = traits.userInterfaceStyle == .dark ? dark : light
-            return UIColor(red: CGFloat((value >> 16) & 255) / 255,
-                           green: CGFloat((value >> 8) & 255) / 255,
-                           blue: CGFloat(value & 255) / 255, alpha: 1)
+            rgb(traits.userInterfaceStyle == .dark ? dark : light)
         }
+    }
+
+    private static func rgb(_ value: Int) -> UIColor {
+        UIColor(red: CGFloat((value >> 16) & 255) / 255,
+                green: CGFloat((value >> 8) & 255) / 255,
+                blue: CGFloat(value & 255) / 255, alpha: 1)
     }
 }
 
 extension View {
     func boardPanel<S: InsettableShape>(in shape: S) -> some View {
-        background(BoardPalette.panel.opacity(0.96), in: shape)
+        background(
+            LinearGradient(colors: [BoardPalette.panel, BoardPalette.panelWash],
+                           startPoint: .topLeading, endPoint: .bottomTrailing).opacity(0.96),
+            in: shape
+        )
             .overlay { shape.strokeBorder(BoardPalette.edge).allowsHitTesting(false) }
-            .shadow(color: .black.opacity(0.20), radius: 10, y: 4)
+            .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
     }
 }
 

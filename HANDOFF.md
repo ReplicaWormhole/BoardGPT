@@ -12,7 +12,7 @@ Start with the color pass below. Use [NEXT-IPAD.md](NEXT-IPAD.md) for subsequent
 
 ### Next task on iPad · Monet-inspired color
 
-The current graphite palette feels too stark. Make BoardGPT feel like a beautiful, quiet notebook that is pleasant to spend time in. Use Monet’s treatment of reflected light and blended color as the starting point. [Claude Monet, *Water Lilies* (1906), Art Institute of Chicago](https://publications.artic.edu/monet/section/135621)
+The graphite palette is the baseline for comparison. The new palette uses pale sage in Light appearance and deep blue-green in Dark, with muted violet accents. The aim is a quiet notebook that is pleasant to spend time in. [Claude Monet, *Water Lilies* (1906), Art Institute of Chicago](https://publications.artic.edu/node/135621)
 
 - Start with color, surface fills, borders, and shading. Try a pale green-gray or warm off-white canvas in light mode, and a deep blue-green canvas in dark mode. Explore muted violet or dusty rose in small accents and selected states. Treat these as directions to compare on the iPad.
 - Carry the palette through the chat canvas and grid, sidebar, composer, user bubbles, Pencil toolbar, typed notes, and selection menus. Use gentle tonal steps between surfaces. Keep the writing area quiet so long derivations, equations, links, and handwriting are easy to read. A subtle wash is worth trying around the chrome or margins.

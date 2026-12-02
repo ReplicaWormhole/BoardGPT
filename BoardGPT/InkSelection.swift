@@ -92,8 +92,6 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
 
         movePreview.zPosition = 100
         canvas.layer.addSublayer(movePreview)
-        outline.strokeColor = UIColor.systemBlue.cgColor
-        outline.fillColor = UIColor.systemBlue.withAlphaComponent(0.08).cgColor
         outline.lineWidth = 1.5
         outline.lineDashPattern = [5, 3]
         outline.zPosition = 101
@@ -166,7 +164,7 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
     private func showOutline(_ path: CGPath?, crop: Bool = false) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let color: UIColor = crop ? .systemOrange : .systemBlue
+        let color = crop ? BoardPalette.inkCrop : BoardPalette.inkSelection
         outline.strokeColor = color.cgColor
         outline.fillColor = color.withAlphaComponent(0.08).cgColor
         outline.path = path

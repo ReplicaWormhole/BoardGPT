@@ -643,7 +643,7 @@ struct ChatInkToolbar: View {
                 let guides = CGRect(origin: .zero, size: viewport.size).insetBy(dx: 8, dy: 8)
                 ForEach(InkToolbarEdge.allCases, id: \.self) { guide in
                     Capsule()
-                        .fill(guide == target ? Color.accentColor : Color.secondary.opacity(0.4))
+                        .fill(guide == target ? BoardPalette.accent : BoardPalette.control.opacity(0.4))
                         .frame(width: guide.vertical ? 8 : 72, height: guide.vertical ? 72 : 8)
                         .position(guide.position(in: guides))
                 }
