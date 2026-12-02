@@ -4,7 +4,14 @@ BoardGPT is an iPad workspace for working through AI answers by hand. Read math 
 
 ## Demo
 
-https://github.com/user-attachments/assets/e88a8e23-f398-413d-938f-e224b3de96a9
+![BoardGPT demo showing nested discussions, saved highlights, and handwritten ink](docs/media/boardgpt-demo.gif)
+
+<details>
+<summary>Video player with timeline (GitHub web)</summary>
+
+<video controls src="https://github.com/user-attachments/assets/e88a8e23-f398-413d-938f-e224b3de96a9"></video>
+
+</details>
 
 The least-squares walkthrough uses prewritten replies to show three levels of side discussions and two questions branching from the same reply. Tap **View source** to go back one level, then tap a highlighted passage to reopen its discussion. Ink stays with the discussion where you drew it.
 
