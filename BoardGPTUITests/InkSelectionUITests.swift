@@ -106,3 +106,80 @@ final class InkSelectionUITests: XCTestCase {
         XCTAssertTrue(freeform.isSelected)
     }
 }
+
+extension InkSelectionUITests {
+    @MainActor
+    func testResizeCutPasteAndUndoChatInk() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments.append("--boardgpt-ui-sample")
+        app.launchEnvironment["BOARDGPT_INK_TEST_NAMESPACE"] = UUID().uuidString
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        app.buttons["Open sample conversation"].tap()
+        let draw = app.buttons["chat-ink-mode"]
+        XCTAssertTrue(draw.waitForExistence(timeout: 8))
+        draw.tap()
+
+        let canvas = app.descendants(matching: .any)["chat-ink-canvas"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        let finger = app.buttons["Draw with finger"]
+        if !finger.isSelected { finger.tap() }
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            canvas.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+        }
+        let pen = app.buttons["Pen"]
+        if !pen.isSelected { pen.tap() }
+        let strokeEnd = point(0.39, 0.48)
+        point(0.24, 0.36).press(forDuration: 0.1, thenDragTo: strokeEnd)
+        XCTAssertEqual(canvas.value as? String, "1 strokes")
+        finger.tap()
+
+        app.buttons["Select"].tap()
+        let boxed = app.buttons["Boxed"]
+        if !boxed.isSelected { boxed.tap() }
+        point(0.20, 0.32).press(forDuration: 0.1, thenDragTo: point(0.43, 0.52))
+        // The lower right handle is six points beyond the stroke bounds.
+        let handle = strokeEnd.withOffset(CGVector(dx: 8, dy: 8))
+        handle.press(forDuration: 0.1, thenDragTo: point(0.57, 0.64))
+        point(0.50, 0.58).tap()
+        // This position is outside the original stroke selection.
+        let cut = app.menuItems["Cut"]
+        XCTAssertTrue(cut.waitForExistence(timeout: 5))
+        cut.tap()
+        XCTAssertEqual(canvas.value as? String, "0 strokes")
+
+        point(0.72, 0.48).press(forDuration: 0.65)
+        let paste = app.menuItems["Paste"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        XCTAssertEqual(canvas.value as? String, "1 strokes")
+
+        let undo = app.buttons["Undo stroke"]
+        undo.tap()
+        XCTAssertEqual(canvas.value as? String, "0 strokes")
+        undo.tap()
+        XCTAssertEqual(canvas.value as? String, "1 strokes")
+        undo.tap()
+        XCTAssertEqual(canvas.value as? String, "1 strokes")
+
+        draw.tap()
+        let passage = app.webViews.staticTexts.containing(
+            NSPredicate(format: "label BEGINSWITH %@", "Start by defining")
+        ).firstMatch
+        XCTAssertTrue(passage.waitForExistence(timeout: 8))
+        passage.press(forDuration: 1.2)
+        let discussion = app.webViews.buttons["Ask in side chat"]
+        XCTAssertTrue(discussion.waitForExistence(timeout: 5))
+        discussion.tap()
+        XCTAssertTrue(app.webViews.buttons["View source"].waitForExistence(timeout: 8))
+        draw.tap()
+        let select = app.buttons["Select"]
+        if !select.isSelected { select.tap() }
+        XCTAssertEqual(canvas.value as? String, "0 strokes")
+        point(0.72, 0.48).press(forDuration: 0.65)
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        XCTAssertEqual(canvas.value as? String, "1 strokes")
+    }
+}

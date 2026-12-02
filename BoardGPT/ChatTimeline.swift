@@ -42,6 +42,7 @@ struct ChatTimeline: UIViewRepresentable {
     let onStartDiscussion: (BridgeSelection) -> Void
     let onQuote: (String) -> Void
     let onAskAboutNote: (String) -> Void
+    let onNotebookEditing: (Bool) -> Void
     let clearSelectionRequest: UUID
     let onSource: (BridgeAnchor) -> Void
     let onRefresh: () async -> Void
@@ -95,6 +96,7 @@ struct ChatTimeline: UIViewRepresentable {
         context.coordinator.onStartDiscussion = onStartDiscussion
         context.coordinator.onQuote = onQuote
         context.coordinator.onAskAboutNote = onAskAboutNote
+        context.coordinator.onNotebookEditing = onNotebookEditing
         context.coordinator.onSource = onSource
         context.coordinator.onRefresh = onRefresh
         context.coordinator.onImage = onImage
@@ -121,6 +123,7 @@ struct ChatTimeline: UIViewRepresentable {
         var onStartDiscussion: ((BridgeSelection) -> Void)?
         var onQuote: ((String) -> Void)?
         var onAskAboutNote: ((String) -> Void)?
+        var onNotebookEditing: ((Bool) -> Void)?
         private var clearedSelectionRequest: UUID?
         var onSource: ((BridgeAnchor) -> Void)?
         var onRefresh: (() async -> Void)?
@@ -220,6 +223,9 @@ struct ChatTimeline: UIViewRepresentable {
                 page?.applyNotebookChange(change, messages: snapshot.messages)
             } else if let targets = body["notebookHitTargets"] as? [[String: Any]] {
                 page?.setNotebookHitTargets(targets)
+            } else if let editing = body["notebookEditing"] as? Bool {
+                page?.notebookEditing = editing
+                onNotebookEditing?(editing)
             } else if snapshot.canAddQuote, let id = (body["askAboutNote"] as? String).flatMap(UUID.init(uuidString:)),
                       let note = page?.notebook?.notes.first(where: { $0.id == id }), !note.source.isEmpty {
                 onAskAboutNote?(note.source)
@@ -264,11 +270,18 @@ final class ChatPage: UIView, PKCanvasViewDelegate, UIGestureRecognizerDelegate 
 
     private let canvas = PencilInkCanvas()
     private let paperView = ChatPaperView()
-    private let noteMoveSurface = UIView()
+    private struct NoteHitTarget {
+        let rect: CGRect
+        let noteID: String?
+        let resize: Bool
+    }
+
+    private let noteDragSurface = UIView()
     private let inkStore: ConversationInkStore
     private(set) var notebook: ConversationCanvas?
-    private var notebookHitTargets: [(rect: CGRect, moveID: String?)] = []
-    private var movingNoteID: String?
+    private var notebookHitTargets: [NoteHitTarget] = []
+    private var draggedNote: NoteHitTarget?
+    var notebookEditing = false
     var canvasSelectionEnabled = false
     private var pageCaptures = 0
     weak var pages: ChatPages?
@@ -297,13 +310,13 @@ final class ChatPage: UIView, PKCanvasViewDelegate, UIGestureRecognizerDelegate 
         clipsToBounds = true
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         // Route only note drags here so neither the web scroll view nor PencilKit can take over mid-stroke.
-        noteMoveSurface.accessibilityElementsHidden = true
-        addSubview(noteMoveSurface)
-        let moveNote = UIPanGestureRecognizer(target: self, action: #selector(moveNotebookNote(_:)))
+        noteDragSurface.accessibilityElementsHidden = true
+        addSubview(noteDragSurface)
+        let moveNote = UIPanGestureRecognizer(target: self, action: #selector(dragNotebookNote(_:)))
         moveNote.delegate = self
         moveNote.maximumNumberOfTouches = 1
         moveNote.allowedTouchTypes = [UITouch.TouchType.direct, .pencil, .indirectPointer].map { NSNumber(value: $0.rawValue) }
-        noteMoveSurface.addGestureRecognizer(moveNote)
+        noteDragSurface.addGestureRecognizer(moveNote)
         addSubview(webView)
         // Keep paper visible over WebKit's backing surface, including during zoom and refresh.
         addSubview(paperView)
@@ -353,12 +366,14 @@ final class ChatPage: UIView, PKCanvasViewDelegate, UIGestureRecognizerDelegate 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         guard canvasSelectionEnabled, let hit, hit === canvas || hit.isDescendant(of: canvas) else { return hit }
-        guard let target = notebookHitTarget(at: point) else { return hit }
-        if target.moveID != nil { return noteMoveSurface }
+        if !notebookEditing {
+            guard let target = notebookHitTarget(at: point) else { return hit }
+            if target.noteID != nil { return noteDragSurface }
+        }
         return webView.hitTest(convert(point, to: webView), with: event) ?? hit
     }
 
-    private func notebookHitTarget(at point: CGPoint) -> (rect: CGRect, moveID: String?)? {
+    private func notebookHitTarget(at point: CGPoint) -> NoteHitTarget? {
         let offset = webView.scrollView.contentOffset
         let documentPoint = CGPoint(x: point.x + offset.x, y: point.y + offset.y)
         return notebookHitTargets.first(where: { $0.rect.contains(documentPoint) })
@@ -369,17 +384,17 @@ final class ChatPage: UIView, PKCanvasViewDelegate, UIGestureRecognizerDelegate 
             guard let values = target["rect"] as? [CGFloat], values.count == 4, values.allSatisfy(\.isFinite),
                   values[2] > 0, values[3] > 0 else { return nil }
             let rect = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
-            return (rect, target["moveID"] as? String)
+            return NoteHitTarget(rect: rect, noteID: target["noteID"] as? String, resize: target["resize"] as? Bool == true)
         }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard canvasSelectionEnabled, gestureRecognizer.numberOfTouches == 0 else { return false }
-        movingNoteID = notebookHitTarget(at: touch.location(in: self))?.moveID
-        return movingNoteID != nil
+        draggedNote = notebookHitTarget(at: touch.location(in: self))
+        return draggedNote?.noteID != nil
     }
 
-    @objc private func moveNotebookNote(_ gesture: UIPanGestureRecognizer) {
+    @objc private func dragNotebookNote(_ gesture: UIPanGestureRecognizer) {
         let translation = gesture.translation(in: self)
         let phase: String
         switch gesture.state {
@@ -389,10 +404,11 @@ final class ChatPage: UIView, PKCanvasViewDelegate, UIGestureRecognizerDelegate 
         case .cancelled, .failed: phase = "cancel"
         default: return
         }
-        guard let id = movingNoteID else { return }
-        if phase == "end" || phase == "cancel" { movingNoteID = nil }
-        webView.callAsyncJavaScript("window.dragNotebookNote(id, phase, dx, dy)",
-                                    arguments: ["id": id, "phase": phase, "dx": translation.x, "dy": translation.y],
+        guard let target = draggedNote, let id = target.noteID else { return }
+        if phase == "end" || phase == "cancel" { draggedNote = nil }
+        webView.callAsyncJavaScript("window.dragNotebookNote(id, resize, phase, dx, dy)",
+                                    arguments: ["id": id, "resize": target.resize, "phase": phase,
+                                                "dx": translation.x, "dy": translation.y],
                                     in: nil, in: .page, completionHandler: nil)
     }
 
@@ -448,7 +464,7 @@ final class ChatPage: UIView, PKCanvasViewDelegate, UIGestureRecognizerDelegate 
         synchronizingScroll = true
         paperView.frame = bounds
         webView.frame = bounds
-        noteMoveSurface.frame = bounds
+        noteDragSurface.frame = bounds
         layoutCanvas()
         synchronizingScroll = false
 

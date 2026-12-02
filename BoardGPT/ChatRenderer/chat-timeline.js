@@ -325,14 +325,14 @@
       hitFrame = null;
       if (canvasMode !== "select") return;
       const targets = [];
-      if (editor) targets.push({ rect: documentRect(editor.panel) });
       // Notes are painted over the transcript. Hit-test their controls in the same order.
-      for (const { note, box, controls, move } of [...notes.values()].reverse()) {
+      for (const { note, box, controls, move, resize } of [...notes.values()].reverse()) {
         for (const control of controls.children) {
           const rect = documentRect(control);
-          targets.push(control === move ? { rect, moveID: note.id } : { rect });
+          targets.push(control === move ? { rect, noteID: note.id } : { rect });
         }
-        targets.push({ rect: documentRect(box), moveID: note.id });
+        targets.push({ rect: documentRect(resize), noteID: note.id, resize: true });
+        targets.push({ rect: documentRect(box), noteID: note.id });
       }
       for (const handle of timeline.querySelectorAll(".reply-handle")) {
         targets.push({ rect: documentRect(handle) });
@@ -377,81 +377,112 @@
   }
 
   let noteDrag = null;
-  window.dragNotebookNote = (id, phase, dx, dy) => {
+  window.dragNotebookNote = (id, resize, phase, dx, dy) => {
     if (phase === "begin") {
       const entry = notes.get(id);
-      if (!entry || canvasMode !== "select") return;
+      if (!entry || canvasMode !== "select" || editor) return;
       const { x, y } = paperRect(entry.box);
-      noteDrag = { entry, x, y, paperWidth: paper.offsetWidth, paperHeight: paper.offsetHeight };
+      noteDrag = { entry, x, y, width: entry.note.width, paperWidth: paper.offsetWidth, paperHeight: paper.offsetHeight };
     }
     if (noteDrag?.entry.note.id !== id) return;
-    const { entry, x, y } = noteDrag;
+    const { entry, x, y, width } = noteDrag;
     const { note } = entry;
     if (phase !== "cancel") {
-      note.x = Math.max(-paperLeft / scale, x + dx / scale);
-      note.y = Math.max(0, y + dy / scale);
+      if (resize) {
+        note.width = Math.max(120, Math.min(760, width + dx / scale));
+      } else {
+        note.x = Math.max(-paperLeft / scale, x + dx / scale);
+        note.y = Math.max(0, y + dy / scale);
+      }
       layoutNote(entry);
     }
     if (phase === "end" || phase === "cancel") {
-      // Keep the last visible position if iPadOS interrupts a live drag.
+      // Save the last visible geometry if iPadOS interrupts a live drag.
       noteDrag = null;
       saveChange({ note });
     }
     sizePaper();
   };
 
+  function renderNote({ note, preview }) {
+    preview.replaceChildren(renderSource(note.source, [], false).root);
+  }
+
   function closeEditor() {
     if (!editor) return;
-    const { entry, panel } = editor;
+    const { entry, inlineEditor, field, observer } = editor;
     editor = null;
-    panel.remove();
+    observer.disconnect();
+    field.blur();
+    notebookPost({ notebookEditing: false });
+    inlineEditor.remove();
+    entry.box.classList.remove("editing");
     if (!entry.note.source.trim()) {
       entry.box.remove();
       notes.delete(entry.note.id);
       saveChange({ deleteNote: entry.note.id });
+    } else {
+      renderNote(entry);
     }
     sizePaper();
   }
 
-  function editNote(entry) {
-    if (editor?.entry === entry) {
-      editor.field.focus();
-      return;
-    }
+  function editNote(entry, caret = entry.note.source.length) {
+    if (editor?.entry === entry) return;
     closeEditor();
-    const panel = document.createElement("section");
-    panel.className = "notebook-editor notebook-control";
-    const label = document.createElement("label");
-    label.textContent = "Note source";
+    window.clearTimelineSelection();
+    const inlineEditor = document.createElement("div");
+    inlineEditor.className = "notebook-editor";
+    const input = document.createElement("div");
+    input.className = "note-input";
+    const mirror = document.createElement("div");
+    mirror.className = "note-input-mirror";
+    mirror.setAttribute("aria-hidden", "true");
     const field = document.createElement("textarea");
+    field.setAttribute("aria-label", "Note source");
     field.value = entry.note.source;
+    field.rows = 1;
     field.maxLength = 20000;
     field.spellcheck = false;
-    field.autocapitalize = "off";
     field.setAttribute("autocorrect", "off");
-    field.placeholder = String.raw`Type prose or LaTeX, e.g. \(x^2\)`;
-    label.append(field);
-    panel.append(label);
-    const preview = document.createElement("div");
-    preview.style.cssText = "max-height: 12vh; overflow: auto; margin-bottom: 6px;";
-    function updatePreview() {
-      const rich = renderSource(entry.note.source, [], false).root;
-      entry.preview.replaceChildren(rich);
-      preview.replaceChildren(rich.cloneNode(true));
-    }
-    updatePreview();
-    panel.append(preview, button("Done", closeEditor), button("Delete note", () => {
+    field.placeholder = "Write a note";
+    const actions = document.createElement("div");
+    actions.className = "note-edit-actions notebook-control";
+    // Preserve focus until the action runs. A click elsewhere closes the editor on blur.
+    actions.addEventListener("pointerdown", event => event.preventDefault());
+    actions.append(button("Done", closeEditor), button("Delete note", () => {
       entry.note.source = "";
       closeEditor();
     }));
+    input.append(field, mirror);
+    inlineEditor.append(input, actions);
+    entry.box.classList.add("editing");
+    entry.box.append(inlineEditor);
+    // Update the scroll extent after the field has reflowed.
+    const observer = new ResizeObserver(sizePaper);
+    observer.observe(entry.box);
+    editor = { entry, inlineEditor, field, observer };
+    notebookPost({ notebookEditing: true });
+    function fitField() {
+      // The trailing space gives the caret a row after a final line break.
+      mirror.textContent = field.value + " ";
+    }
     field.addEventListener("input", () => {
       entry.note.source = field.value;
-      updatePreview();
+      fitField();
       saveChange({ note: entry.note });
-      sizePaper();
     });
-    document.body.append(panel);
-    editor = { entry, panel, field };
+    field.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        closeEditor();
+      }
+    });
+    field.addEventListener("blur", () => {
+      if (editor?.field === field) closeEditor();
+    });
+    fitField();
+    field.setSelectionRange(caret, caret);
     field.focus();
     sizePaper();
   }
@@ -461,25 +492,29 @@
     box.className = "notebook-note";
     box.setAttribute("aria-label", "Notebook note");
     const preview = document.createElement("div");
+    preview.className = "note-preview";
     if (note.source) preview.append(renderSource(note.source, [], false).root);
     const controls = document.createElement("div");
     controls.className = "note-tools notebook-control";
     const move = dragButton("Move note");
     move.className = "note-move";
-    const entry = { note, box, preview, controls, move };
     const resize = dragButton("Resize note");
-    controls.append(move, resize, button("Edit note", () => editNote(entry)), button("Ask about note", () => {
+    resize.className = "note-resize notebook-control";
+    resize.setAttribute("aria-label", "Resize note");
+    resize.textContent = "↔";
+    const entry = { note, box, preview, controls, move, resize };
+    controls.append(move, button("Edit note", () => editNote(entry)), button("Ask about note", () => {
       if (!note.source.trim()) return;
-      closeEditor();
       notebookPost({ askAboutNote: note.id });
     }));
-    setDrag(resize, () => note.width, (width, dx) => {
-      note.width = Math.max(120, Math.min(760, width + dx));
-      layoutNote(entry);
-    }, () => saveChange({ note }));
-    box.append(preview, controls);
+    box.append(preview, controls, resize);
     box.addEventListener("click", event => {
-      if (canvasMode === "text" && !event.target.closest("button")) editNote(entry);
+      if (canvasMode !== "text" || editor?.entry === entry || event.target.closest("button")) return;
+      const range = document.caretRangeFromPoint(event.clientX, event.clientY);
+      const node = range?.startContainer;
+      const rich = copySources.get(preview.firstElementChild)?.rich;
+      const span = node?.nodeType === Node.TEXT_NODE ? rich?.spanOf(node.parentElement) : null;
+      editNote(entry, span ? Math.min(span.end, span.start + range.startOffset) : undefined);
     });
     layoutNote(entry);
     notes.set(note.id, entry);
@@ -490,9 +525,12 @@
   paper.addEventListener("click", event => {
     if (!notebookLoaded || canvasMode !== "text" || event.target.closest("button, a, [role=button], .notebook-note")) return;
     const origin = notesLayer.getBoundingClientRect();
+    const viewport = document.documentElement.clientWidth;
+    const width = Math.max(120, Math.min(640, (viewport - 32) / scale));
+    const x = Math.max(8, Math.min(event.clientX, viewport - width * scale - 8));
     const note = {
       id: crypto.randomUUID(), source: "",
-      x: (event.clientX - origin.left) / scale, y: Math.max(0, (event.clientY - origin.top) / scale), width: 280
+      x: (x - origin.left) / scale, y: Math.max(0, (event.clientY - origin.top) / scale), width
     };
     editNote(addNote(note));
   });
@@ -508,7 +546,10 @@
     notebookLoaded = true;
     sizePaper();
   };
-  window.setNotebookCapture = shown => document.body.classList.toggle("notebook-capture", shown);
+  window.setNotebookCapture = shown => {
+    if (shown && editor) renderNote(editor.entry);
+    document.body.classList.toggle("notebook-capture", shown);
+  };
   window.setNotebookMode = mode => {
     if (canvasMode === mode) return;
     closeEditor();
@@ -573,8 +614,8 @@
     let right = inkRight;
     let bottom = Math.max(paperHeight, inkBottom, timeline.offsetHeight);
     for (const { note, box, controls } of notes.values()) {
-      right = Math.max(right, Math.max(-paperLeft / scale, note.x) + Math.max(note.width, controls.offsetWidth) + 16);
-      bottom = Math.max(bottom, note.y + box.offsetHeight + controls.offsetHeight + 16);
+      right = Math.max(right, Math.max(-paperLeft / scale, note.x) + Math.max(note.width, controls.offsetWidth) + 22);
+      bottom = Math.max(bottom, note.y + box.offsetHeight + controls.offsetHeight + 22);
     }
     for (const article of timeline.querySelectorAll(".moved-reply")) {
       const rect = paperRect(article);

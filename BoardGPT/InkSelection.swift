@@ -55,6 +55,7 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
 
     private weak var canvas: PencilInkCanvas?
     private let outline = CAShapeLayer()
+    private let resizeHandle = CAShapeLayer()
     private let movePreview = CALayer()
     private let cropHint = UILabel()
     private lazy var menu = UIEditMenuInteraction(delegate: self)
@@ -65,7 +66,8 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
     private var selectionBounds = CGRect.null
     private var start: CGPoint?
     private var lasso: CGMutablePath?
-    private var moving = false
+    private var transforming = false
+    private var resizing = false
     private var cropping = false
     var mode = ChatSelectionMode.boxed {
         didSet { if oldValue != mode { clear() } }
@@ -96,6 +98,10 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
         outline.lineDashPattern = [5, 3]
         outline.zPosition = 101
         canvas.layer.addSublayer(outline)
+        resizeHandle.strokeColor = BoardPalette.inkSelection.cgColor
+        resizeHandle.lineWidth = 2
+        resizeHandle.zPosition = 102
+        outline.addSublayer(resizeHandle)
 
         cropHint.text = "Draw a box around the ink to keep"
         cropHint.font = .preferredFont(forTextStyle: .subheadline)
@@ -141,7 +147,8 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
         selectionBounds = .null
         start = nil
         lasso = nil
-        moving = false
+        transforming = false
+        resizing = false
         setCropping(false)
         movePreview.contents = nil
         showOutline(selectionBounds)
@@ -157,18 +164,29 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
         }
     }
 
-    private func showOutline(_ rect: CGRect, crop: Bool = false) {
-        showOutline(rect.isNull ? nil : CGPath(rect: rect, transform: nil), crop: crop)
+    private func showOutline(_ rect: CGRect, crop: Bool = false, handle: Bool = false) {
+        let path = rect.isNull ? nil : CGPath(rect: rect, transform: nil)
+        let corner = CGPoint(x: rect.maxX, y: rect.maxY)
+        showOutline(path, crop: crop, handle: handle && !crop && !rect.isNull ? corner : nil)
     }
 
-    private func showOutline(_ path: CGPath?, crop: Bool = false) {
+    private func showOutline(_ path: CGPath?, crop: Bool = false, handle: CGPoint? = nil) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let color = crop ? BoardPalette.inkCrop : BoardPalette.inkSelection
         outline.strokeColor = color.cgColor
         outline.fillColor = color.withAlphaComponent(0.08).cgColor
         outline.path = path
+        resizeHandle.fillColor = UIColor.systemBackground.resolvedColor(with: canvas?.traitCollection ?? .current).cgColor
+        resizeHandle.path = handle.map { CGPath(ellipseIn: CGRect(x: $0.x - 6, y: $0.y - 6, width: 12, height: 12),
+                                                transform: nil) }
         CATransaction.commit()
+    }
+
+    private func hitsResizeHandle(_ point: CGPoint) -> Bool {
+        guard !selectionBounds.isNull, !cropping else { return false }
+        let target = CGRect(x: selectionBounds.maxX - 11, y: selectionBounds.maxY - 11, width: 22, height: 22)
+        return target.contains(point)
     }
 
     @objc private func dragged(_ gesture: InkSelectionDrag) {
@@ -178,16 +196,18 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
             menu.dismissMenu()
             guard let origin = gesture.origin else { return }
             start = origin
-            moving = !cropping && selectionBounds.contains(origin)
-            if !moving, !cropping, mode == .freeform {
+            resizing = hitsResizeHandle(origin)
+            transforming = resizing || (!cropping && selectionBounds.contains(origin))
+            if !transforming, !cropping, mode == .freeform {
                 let path = CGMutablePath()
                 path.move(to: origin)
                 lasso = path
             }
-            if moving {
+            if transforming {
                 let drawing = canvas.drawing
                 guard let image = image(of: selectedDrawing(in: drawing))?.cgImage else {
-                    moving = false
+                    transforming = false
+                    resizing = false
                     start = nil
                     return
                 }
@@ -204,15 +224,24 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
                          width: abs(point.x - start.x), height: abs(point.y - start.y)).intersection(page)
         let inkBounds = selectionBounds.insetBy(dx: 6, dy: 6)
         let translation = CGPoint(x: point.x - start.x, y: point.y - start.y)
-        let offset = moving ? boundedMove(translation, for: inkBounds, in: page) : .zero
+        let transform: CGAffineTransform
+        if resizing {
+            transform = resizeTransform(translation, for: inkBounds)
+        } else if transforming {
+            let offset = boundedMove(translation, for: inkBounds, in: page)
+            transform = CGAffineTransform(translationX: offset.x, y: offset.y)
+        } else {
+            transform = .identity
+        }
         switch gesture.state {
         case .began, .changed:
-            if moving {
+            if transforming {
+                let previewBounds = inkBounds.applying(transform)
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                movePreview.frame = inkBounds.offsetBy(dx: offset.x, dy: offset.y)
+                movePreview.frame = previewBounds
                 CATransaction.commit()
-                showOutline(selectionBounds.offsetBy(dx: offset.x, dy: offset.y))
+                showOutline(previewBounds.insetBy(dx: -6, dy: -6), handle: true)
             } else if let lasso {
                 showOutline(lasso.copy())
             } else {
@@ -220,11 +249,10 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
             }
         case .ended:
             let drawing = canvas.drawing
-            if moving, let original = canvas.drawingBeforeMove {
-                if offset == .zero {
+            if transforming, let original = canvas.drawingBeforeMove {
+                if transform.isIdentity {
                     canvas.finishInkMove()
                 } else {
-                    let transform = CGAffineTransform(translationX: offset.x, y: offset.y)
                     let moved = selectedDrawing(in: original).transformed(using: transform)
                     var strokes = original.strokes
                     for (index, stroke) in zip(selected, moved.strokes) { strokes[index] = stroke }
@@ -248,9 +276,10 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
             canvas.finishInkMove()
             self.start = nil
             lasso = nil
-            moving = false
+            transforming = false
+            resizing = false
             movePreview.contents = nil
-            showOutline(selectionBounds, crop: cropping)
+            showOutline(selectionBounds, crop: cropping, handle: true)
         default:
             break
         }
@@ -261,7 +290,9 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
         let point = gesture.location(in: canvas)
         if cropping {
             setCropping(false)
-            showOutline(selectionBounds)
+            showOutline(selectionBounds, handle: true)
+        } else if hitsResizeHandle(point) {
+            return
         } else if selectionBounds.contains(point) {
             menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
         } else {
@@ -286,6 +317,7 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
                     self?.setCropping(true)
                     if let self { showOutline(selectionBounds, crop: true) }
                 },
+                UIAction(title: "Cut", image: UIImage(systemName: "scissors")) { [weak self] _ in self?.cut() },
             ]
             if let ask = canvas?.onAskAboutInk {
                 let bounds = selectionBounds
@@ -330,17 +362,26 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
     private func updateBounds(in drawing: PKDrawing) {
         let bounds = selectedDrawing(in: drawing).bounds
         selectionBounds = bounds.isNull ? .null : bounds.insetBy(dx: -6, dy: -6)
-        showOutline(selectionBounds)
+        showOutline(selectionBounds, handle: true)
     }
 
-    private func copy() {
-        guard let canvas, !selected.isEmpty else { return }
+    @discardableResult
+    private func copy() -> Bool {
+        guard let canvas, !selected.isEmpty else { return false }
         let drawing = selectedDrawing(in: canvas.drawing)
         let pasteboard = UIPasteboard.general
-        guard let data = image(of: drawing)?.pngData() else { return }
+        guard let data = image(of: drawing)?.pngData() else { return false }
         // The device clipboard gets only the visible ink. Editable strokes can retain masked geometry.
         pasteboard.setItems([[UTType.png.identifier: data]], options: [.localOnly: true])
         Self.copiedInk = (drawing, pasteboard.changeCount)
+        return true
+    }
+
+    private func cut() {
+        guard let canvas, copy() else { return }
+        let kept = canvas.drawing.strokes.enumerated().compactMap { selected.contains($0.offset) ? nil : $0.element }
+        clear()
+        canvas.replaceInk(with: PKDrawing(strokes: kept))
     }
 
     private func paste(at point: CGPoint) {
@@ -363,6 +404,17 @@ final class InkSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInter
         let rect = drawing.bounds
         guard !rect.isEmpty else { return nil }
         return drawing.image(from: rect, scale: min(2, 2048 / max(rect.width, rect.height)))
+    }
+
+    private func resizeTransform(_ offset: CGPoint, for bounds: CGRect) -> CGAffineTransform {
+        // Project the drag onto the handle diagonal to keep the writing in proportion.
+        let dx = bounds.width + 6
+        let dy = bounds.height + 6
+        let requested = 1 + (offset.x * dx + offset.y * dy) / (dx * dx + dy * dy)
+        let limit = max(1, min((page.maxX - bounds.minX) / bounds.width, (page.maxY - bounds.minY) / bounds.height))
+        let scale = min(max(0.1, requested), limit)
+        return CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                 tx: bounds.minX * (1 - scale), ty: bounds.minY * (1 - scale))
     }
 
     private func boundedMove(_ offset: CGPoint, for rect: CGRect, in page: CGRect) -> CGPoint {

@@ -1040,6 +1040,7 @@ struct ConversationView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.workspaceRenamedChat) private var workspaceRenamedChat
     @State private var composerHeight: CGFloat = 0
+    @State private var notebookEditing = false
     @State private var dictation = ComposerDictation()
     private let host: ResOSBridge?
     private let projectID: String?
@@ -1292,7 +1293,11 @@ struct ConversationView: View {
         .background(BoardPalette.canvas)
         .tint(BoardPalette.control)
         .overlay(alignment: .bottom) {
-            composer.tint(BoardPalette.accent).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+            if !notebookEditing {
+                composer
+                    .tint(BoardPalette.accent)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+            }
         }
     }
 
@@ -1399,6 +1404,7 @@ struct ConversationView: View {
                     },
                     onQuote: addQuote,
                     onAskAboutNote: addNoteToDraft,
+                    onNotebookEditing: { notebookEditing = $0 },
                     clearSelectionRequest: clearSelectionRequest,
                     onSource: showSource,
                     onRefresh: load,

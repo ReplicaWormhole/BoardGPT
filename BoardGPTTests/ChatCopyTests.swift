@@ -88,7 +88,7 @@ struct ChatCopyTests {
         let url = try #require(Bundle.main.url(forResource: "chat-timeline", withExtension: "html"))
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 760, height: 420))
         let store = ConversationInkStore(namespace: UUID().uuidString, projectID: nil, conversationID: "notes")
-        let note = ConversationCanvas.Note(id: UUID(), source: #"Offscreen notebook proof \(x^2\)"#, x: 80, y: 1_150, width: 260)
+        let note = ConversationCanvas.Note(id: UUID(), source: "Offscreen notebook proof\n" + #"\(x^2\)"#, x: 80, y: 1_150, width: 260)
         var saved = try store.loadCanvas()
         saved.notes.append(note)
         try store.saveCanvas(saved)
@@ -137,10 +137,22 @@ struct ChatCopyTests {
             const later = { id: "later", role: "user", source: "Question below the new ink" };
             await window.renderTimeline({ ...snapshot, activeMessageIDs: [], messages: [old, question, reply, later] }, 760);
             window.setNotebookMode("select");
+            const preview = note.querySelector(".note-preview");
+            const mathRendered = !!preview.querySelector("math");
+            const breakRendered = mathRendered &&
+                preview.querySelector("math").getBoundingClientRect().top >
+                preview.querySelector(".chat-rich p").getBoundingClientRect().top + 16;
+            note.querySelector(".note-tools button:nth-child(2)").click();
+            const field = note.querySelector("textarea");
+            window.setNotebookCapture(true);
+            const editSurvivesCapture = document.activeElement === field &&
+                getComputedStyle(preview).display === "block" && getComputedStyle(field.closest(".notebook-editor")).opacity === "0";
+            window.setNotebookCapture(false);
+            note.querySelector(".note-edit-actions button").click();
             return { originalTop, oldTop: top("old"), noteBottom, questionTop, questionBottom,
                 finalQuestionTop: top("question"), hasAttachment: !!article("question").querySelector(".message-action"),
                 replyTop, streamedTop, finalTop: top("reply"), laterTop: top("later"),
-                mathRendered: !!note.querySelector("math"), noteWidth: note.style.width };
+                mathRendered, breakRendered, editSurvivesCapture, noteWidth: note.style.width };
             """#, arguments: ["notebook": payload], in: nil, contentWorld: .page)
         let layout = try #require(result as? [String: Any])
         let replyTop = try #require(layout["replyTop"] as? Double)
@@ -156,6 +168,8 @@ struct ChatCopyTests {
         #expect(layout["finalTop"] as? Double == replyTop)
         #expect((layout["laterTop"] as? Double ?? 0) >= 1_773)
         #expect(layout["mathRendered"] as? Bool == true)
+        #expect(layout["breakRendered"] as? Bool == true)
+        #expect(layout["editSurvivesCapture"] as? Bool == true)
         #expect(layout["noteWidth"] as? String == "260px")
         for _ in 0..<60 where webView.scrollView.contentSize.height < 1750 {
             try await Task.sleep(for: .milliseconds(50))

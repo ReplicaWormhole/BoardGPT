@@ -260,8 +260,20 @@ final class BoardGPTUITests: XCTestCase {
         timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.48)).tap()
         let source = timeline.textViews["Note source"]
         XCTAssertTrue(source.waitForExistence(timeout: 6))
-        source.typeText(#"Check the notebook proof \(x^2\)"#)
+        let noteSource = "Check the notebook proof\n" + #"\(x^2\)"#
+        let initialWidth = source.frame.width
+        XCTAssertGreaterThan(initialWidth, 420)
+        let composer = app.descendants(matching: .any)["chat-composer"].firstMatch
+        XCTAssertTrue(composer.waitForNonExistence(timeout: 5))
+        let firstLineHeight = source.frame.height
+        source.typeText(noteSource)
+        let written = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", noteSource), object: source)
+        XCTAssertEqual(XCTWaiter.wait(for: [written], timeout: 5), .completed, "Editor contains \(source.value ?? "no text")")
+        XCTAssertGreaterThan(source.frame.height, firstLineHeight + 10)
         timeline.buttons["Done"].tap()
+        XCTAssertTrue(source.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         app.buttons["Select"].tap()
 
         let move = timeline.buttons["Move note"]
@@ -279,10 +291,12 @@ final class BoardGPTUITests: XCTestCase {
         XCTAssertGreaterThan(move.frame.midX, beforeBodyDrag.midX + 26)
         XCTAssertGreaterThan(move.frame.midY, beforeBodyDrag.midY + 14)
         let resize = timeline.buttons["Resize note"]
-        let beforeResize = move.frame.midY
+        let beforeResize = resize.frame.midX
+        let noteLeft = move.frame.minX
         let resizeStart = resize.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         resizeStart.press(forDuration: 0.15, thenDragTo: resizeStart.withOffset(CGVector(dx: -165, dy: 0)))
-        XCTAssertGreaterThan(move.frame.midY, beforeResize + 10)
+        XCTAssertLessThan(resize.frame.midX, beforeResize - 120)
+        XCTAssertEqual(move.frame.minX, noteLeft, accuracy: 3)
         let reply = timeline.buttons["Move reply"].firstMatch
         XCTAssertTrue(reply.exists)
         let replyX = reply.frame.midX
@@ -301,7 +315,8 @@ final class BoardGPTUITests: XCTestCase {
         let edit = timeline.buttons["Edit note"]
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
         edit.tap()
-        XCTAssertEqual(source.value as? String, #"Check the notebook proof \(x^2\)"#)
+        XCTAssertEqual(source.value as? String, noteSource)
+        XCTAssertLessThan(source.frame.width, initialWidth - 120)
     }
 
     @MainActor
