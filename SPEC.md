@@ -41,6 +41,8 @@ Pinch below the fitted scale to make the chat and its existing ink smaller toget
 
 **Delete from the sidebar.** Long-press a chat, nested discussion, or project row to open its actions. Confirm deletion before proceeding. Deleting a chat or discussion removes its replies and descendant discussions from the conversation list, search, and Recent answers. Keep the parent and siblings of a deleted discussion. Project deletion unlinks the project from ResOS and keeps its Linux files and saved notebook. Relinking the same folder restores access to the notebook. Reject deletion while affected runs are queued or running. Show the actions only on bridges that advertise support.
 
+**Agent mode.** On a compatible ResOS host, Agent runs can search the live web and use shell networking. Shell writes stay inside the selected project, and the run cannot escalate its permissions.
+
 **Continue while Codex runs.** On compatible bridges, type during a run and choose **Queue follow-up** or **Steer active turn** when permitted. A queued message starts with the final context of earlier turns. If a turn ends before it accepts steering, BoardGPT keeps the draft. The originating chat shows queued messages, acknowledged steering, and outstanding questions and approvals after reconnect. BoardGPT offers answers or a decline only where ResOS permits the action. Secret answers and approval of escalation stay on the ThinkPad.
 
 ## Project files and documents
